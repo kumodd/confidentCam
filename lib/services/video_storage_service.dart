@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -12,6 +13,10 @@ import '../domain/repositories/video_repository.dart';
 /// Videos are stored PRIVATELY in app's documents directory.
 /// Only accessible through this app unless explicitly exported.
 abstract class VideoStorageService {
+  /// Increments whenever a video is saved, deleted, or cleared so UI tabs
+  /// (e.g. `MyVideosScreen`) refresh automatically.
+  ValueListenable<int> get videosVersion;
+
   /// Initialize storage directories.
   Future<void> initialize();
 
@@ -46,20 +51,42 @@ abstract class VideoStorageService {
   /// Clear all videos.
   Future<void> clearAllVideos();
 
-  /// Export video to camera roll/gallery (saves directly without share dialog).
-  Future<bool> exportToGallery(String videoPath);
+  /// Export video to camera roll/gallery (saves directly to external media gallery).
+  Future<bool> exportToGallery(String videoPath, {String? exportBaseName});
 
   /// Export video to a shareable location (allows user to save to Files/Downloads).
-  Future<void> exportToFolder(String videoPath);
+  Future<void> exportToFolder(String videoPath, {String? exportBaseName});
 
-  /// Share video via apps (social media, messaging, etc.).
-  Future<void> shareVideo(String videoPath);
+  /// Share video via apps (WhatsApp, social media, messaging, etc.).
+  Future<void> shareVideo(String videoPath, {String? exportBaseName});
 
-  /// Get all videos for display in library.
+  /// Get all videos for display in library (warmups, daily, and content).
   Future<List<VideoInfo>> getAllVideos();
 
   /// Get all takes for a warmup.
   Future<List<VideoTake>> getTakesForWarmup(int warmupIndex);
+}
+
+/// Formats a [DateTime] as `YYYY-MM-DD`.
+String formatVideoDateStamp(DateTime dt) {
+  final y = dt.year.toString().padLeft(4, '0');
+  final m = dt.month.toString().padLeft(2, '0');
+  final d = dt.day.toString().padLeft(2, '0');
+  return '$y-$m-$d';
+}
+
+/// Sanitizes a video title into a clean lowercase underscore slug.
+String sanitizeVideoTitleSlug(String? title, {String fallback = 'video'}) {
+  final raw = (title ?? '').trim();
+  if (raw.isEmpty) return fallback;
+  final cleaned = raw
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9\s_-]'), '')
+      .replaceAll(RegExp(r'[\s-]+'), '_')
+      .replaceAll(RegExp(r'_+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+  if (cleaned.isEmpty) return fallback;
+  return cleaned.length > 32 ? cleaned.substring(0, 32) : cleaned;
 }
 
 /// Video info for library display.
@@ -70,7 +97,7 @@ class VideoInfo {
   final int takeNumber;
   final DateTime createdAt;
   final int sizeBytes;
-  final String? title; // Optional title for content videos
+  final String? title; // Optional title for content/warmup videos
 
   const VideoInfo({
     required this.path,
@@ -82,25 +109,52 @@ class VideoInfo {
     this.title,
   });
 
-  String get displayName {
-    if (type == 'warmup') {
-      return 'Warmup ${dayOrWarmupIndex + 1} - Take $takeNumber';
-    } else if (type == 'content') {
-      // Use title if available, otherwise default name
-      return title ?? 'Content Video $takeNumber';
+  /// Standardized name following `take<N>_day<D>_<YYYY-MM-DD>` or
+  /// `take<N>_<title>_<YYYY-MM-DD>`.
+  String get formattedBaseName {
+    final date = formatVideoDateStamp(createdAt);
+    if (type == 'daily') {
+      return 'take${takeNumber}_day${dayOrWarmupIndex}_$date';
     }
-    return 'Day $dayOrWarmupIndex - Take $takeNumber';
+    if (type == 'warmup') {
+      final warmupNum = dayOrWarmupIndex + 1;
+      return 'take${takeNumber}_warmup${warmupNum}_$date';
+    }
+    final slug = sanitizeVideoTitleSlug(title, fallback: 'content');
+    return 'take${takeNumber}_${slug}_$date';
+  }
+
+  /// Display title shown in the Videos tab and player AppBar.
+  String get displayName => formattedBaseName;
+
+  /// Human-friendly badge label.
+  String get categoryLabel {
+    switch (type) {
+      case 'warmup':
+        return 'Warmup ${dayOrWarmupIndex + 1}';
+      case 'content':
+        return 'Content';
+      default:
+        return 'Day $dayOrWarmupIndex';
+    }
   }
 }
 
 class VideoStorageServiceImpl implements VideoStorageService {
   Directory? _appDirectory;
+  final ValueNotifier<int> _videosVersion = ValueNotifier<int>(0);
+
+  @override
+  ValueListenable<int> get videosVersion => _videosVersion;
+
+  void _notifyChanged() {
+    _videosVersion.value++;
+  }
 
   @override
   Future<void> initialize() async {
     _appDirectory = await getApplicationDocumentsDirectory();
 
-    // Create subdirectories (private to app)
     await Directory(
       '${_appDirectory!.path}/${AppConstants.warmupsFolderName}',
     ).create(recursive: true);
@@ -134,41 +188,130 @@ class VideoStorageServiceImpl implements VideoStorageService {
     String? title,
   }) async {
     final appDir = await _getAppDir();
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final now = DateTime.now();
+    final dateStamp = formatVideoDateStamp(now);
 
     String targetPath;
 
     if (type == 'warmup') {
-      targetPath =
-          '${appDir.path}/${AppConstants.warmupsFolderName}/'
-          'warmup_${dayOrWarmupIndex}_$timestamp.mp4';
+      final warmupDir = Directory(
+        '${appDir.path}/${AppConstants.warmupsFolderName}',
+      );
+      await warmupDir.create(recursive: true);
+      final existing = await getTakesForWarmup(dayOrWarmupIndex);
+      final resolvedTake =
+          takeNumber > existing.length ? takeNumber : existing.length + 1;
+      final warmupNum = dayOrWarmupIndex + 1;
+      targetPath = _uniquePath(
+        warmupDir.path,
+        'take${resolvedTake}_warmup${warmupNum}_$dateStamp',
+      );
     } else if (type == 'content') {
-      // Content Creator videos - use sanitized title if available
-      final sanitizedTitle = title != null 
-          ? title.replaceAll(RegExp(r'[^a-zA-Z0-9\s]'), '').replaceAll(' ', '_').toLowerCase()
-          : 'content';
-      final safeName = sanitizedTitle.length > 30 ? sanitizedTitle.substring(0, 30) : sanitizedTitle;
-      targetPath =
-          '${appDir.path}/${AppConstants.contentFolderName}/'
-          '${safeName}_$timestamp.mp4';
+      final contentDir = Directory(
+        '${appDir.path}/${AppConstants.contentFolderName}',
+      );
+      await contentDir.create(recursive: true);
+      final slug = sanitizeVideoTitleSlug(title, fallback: 'content');
+      final existingCount = await _countContentTakesForSlug(contentDir, slug);
+      final resolvedTake =
+          takeNumber > existingCount ? takeNumber : existingCount + 1;
+      targetPath = _uniquePath(
+        contentDir.path,
+        'take${resolvedTake}_${slug}_$dateStamp',
+      );
     } else {
-      final dayDir =
-          '${appDir.path}/${AppConstants.dailyFolderName}/day_$dayOrWarmupIndex';
-      await Directory(dayDir).create(recursive: true);
-
-      if (segmentIndex != null) {
-        targetPath = '$dayDir/segment_${segmentIndex}_take_$takeNumber.mp4';
-      } else {
-        targetPath = '$dayDir/take_$takeNumber.mp4';
-      }
+      final dayDir = Directory(
+        '${appDir.path}/${AppConstants.dailyFolderName}/day_$dayOrWarmupIndex',
+      );
+      await dayDir.create(recursive: true);
+      final existing = await getTakesForDay(dayOrWarmupIndex);
+      final maxExisting =
+          existing.isEmpty
+              ? 0
+              : existing
+                  .map((t) => t.takeNumber)
+                  .reduce((a, b) => a > b ? a : b);
+      final resolvedTake =
+          takeNumber > maxExisting ? takeNumber : maxExisting + 1;
+      final base =
+          segmentIndex != null
+              ? 'take${resolvedTake}_day${dayOrWarmupIndex}_seg${segmentIndex}_$dateStamp'
+              : 'take${resolvedTake}_day${dayOrWarmupIndex}_$dateStamp';
+      targetPath = _uniquePath(dayDir.path, base);
     }
 
-    // Copy from temp to permanent private location
     final sourceFile = File(tempPath);
     await sourceFile.copy(targetPath);
 
     logger.d('Video saved privately to $targetPath');
+    _notifyChanged();
     return targetPath;
+  }
+
+  /// Avoids overwriting if the same base filename already exists on disk.
+  String _uniquePath(String dirPath, String baseName) {
+    var candidate = '$dirPath/$baseName.mp4';
+    if (!File(candidate).existsSync()) return candidate;
+    final suffix = DateTime.now().millisecondsSinceEpoch % 10000;
+    return '$dirPath/${baseName}_$suffix.mp4';
+  }
+
+  Future<int> _countContentTakesForSlug(Directory dir, String slug) async {
+    if (!await dir.exists()) return 0;
+    int count = 0;
+    await for (final entity in dir.list()) {
+      if (entity is File && entity.path.endsWith('.mp4')) {
+        final name = entity.path.split('/').last;
+        if (name.contains('_${slug}_') || name.startsWith('${slug}_')) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  static int _extractTakeNumber(String filename, {int fallback = 1}) {
+    final newStyle = RegExp(r'^take(\d+)_').firstMatch(filename);
+    if (newStyle != null) {
+      return int.tryParse(newStyle.group(1)!) ?? fallback;
+    }
+    final legacyStyle = RegExp(r'take_(\d+)').firstMatch(filename);
+    if (legacyStyle != null) {
+      return int.tryParse(legacyStyle.group(1)!) ?? fallback;
+    }
+    return fallback;
+  }
+
+  static int? _extractWarmupIndex(String filename) {
+    // New format: take1_warmup1_2026-12-02.mp4 (1-indexed -> 0-indexed)
+    final newStyle = RegExp(r'^take\d+_warmup(\d+)_').firstMatch(filename);
+    if (newStyle != null) {
+      final oneBased = int.tryParse(newStyle.group(1)!);
+      if (oneBased != null && oneBased >= 1) return oneBased - 1;
+    }
+    // Legacy format: warmup_0_1710000000000.mp4 (0-indexed)
+    final legacyStyle = RegExp(r'warmup_(\d+)').firstMatch(filename);
+    if (legacyStyle != null) {
+      return int.tryParse(legacyStyle.group(1)!);
+    }
+    return null;
+  }
+
+  static String? _extractContentTitle(String filename) {
+    final stem = filename.replaceAll(RegExp(r'\.mp4$', caseSensitive: false), '');
+    // New format: take1_my_video_title_2026-12-02 (optional _1234 suffix)
+    final newStyle = RegExp(
+      r'^take\d+_(.+)_\d{4}-\d{2}-\d{2}(?:_\d+)?$',
+    ).firstMatch(stem);
+    if (newStyle != null) {
+      return newStyle.group(1);
+    }
+    // Legacy format: my_video_title_1710000000000
+    final legacyStyle = RegExp(r'^(.+)_\d{10,}$').firstMatch(stem);
+    if (legacyStyle != null) {
+      return legacyStyle.group(1);
+    }
+    return stem.isNotEmpty ? stem : null;
   }
 
   @override
@@ -189,18 +332,11 @@ class VideoStorageServiceImpl implements VideoStorageService {
         final stat = await entity.stat();
         final filename = entity.path.split('/').last;
 
-        // Extract take number from filename
-        int takeNumber = 1;
-        final match = RegExp(r'take_(\d+)').firstMatch(filename);
-        if (match != null) {
-          takeNumber = int.parse(match.group(1)!);
-        }
-
         takes.add(
           VideoTake(
             path: entity.path,
             durationSeconds: 0,
-            takeNumber: takeNumber,
+            takeNumber: _extractTakeNumber(filename),
             createdAt: stat.modified,
           ),
         );
@@ -221,31 +357,9 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
   @override
   Future<File?> getWarmupVideo(int warmupIndex) async {
-    final appDir = await _getAppDir();
-    final warmupDir = Directory(
-      '${appDir.path}/${AppConstants.warmupsFolderName}',
-    );
-
-    if (!await warmupDir.exists()) {
-      return null;
-    }
-
-    File? latestFile;
-    DateTime? latestTime;
-
-    await for (final entity in warmupDir.list()) {
-      if (entity is File &&
-          entity.path.contains('warmup_${warmupIndex}_') &&
-          entity.path.endsWith('.mp4')) {
-        final stat = await entity.stat();
-        if (latestTime == null || stat.modified.isAfter(latestTime)) {
-          latestFile = entity;
-          latestTime = stat.modified;
-        }
-      }
-    }
-
-    return latestFile;
+    final takes = await getTakesForWarmup(warmupIndex);
+    if (takes.isEmpty) return null;
+    return File(takes.last.path);
   }
 
   @override
@@ -260,30 +374,27 @@ class VideoStorageServiceImpl implements VideoStorageService {
     }
 
     final takes = <VideoTake>[];
-    int takeCounter = 0;
 
     await for (final entity in warmupDir.list()) {
-      if (entity is File &&
-          entity.path.contains('warmup_${warmupIndex}_') &&
-          entity.path.endsWith('.mp4')) {
-        final stat = await entity.stat();
-        takeCounter++;
-
-        takes.add(
-          VideoTake(
-            path: entity.path,
-            durationSeconds: 0,
-            takeNumber: takeCounter,
-            createdAt: stat.modified,
-          ),
-        );
+      if (entity is File && entity.path.endsWith('.mp4')) {
+        final filename = entity.path.split('/').last;
+        final parsedIdx = _extractWarmupIndex(filename);
+        if (parsedIdx == warmupIndex) {
+          final stat = await entity.stat();
+          takes.add(
+            VideoTake(
+              path: entity.path,
+              durationSeconds: 0,
+              takeNumber: _extractTakeNumber(filename, fallback: takes.length + 1),
+              createdAt: stat.modified,
+            ),
+          );
+        }
       }
     }
 
-    // Sort by creation time so oldest is take 1
     takes.sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
-    // Reassign take numbers in order
     for (var i = 0; i < takes.length; i++) {
       takes[i] = VideoTake(
         path: takes[i].path,
@@ -302,6 +413,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
     if (await file.exists()) {
       await file.delete();
       logger.d('Deleted video at $path');
+      _notifyChanged();
     }
   }
 
@@ -338,6 +450,9 @@ class VideoStorageServiceImpl implements VideoStorageService {
     await calculateDir(
       Directory('${appDir.path}/${AppConstants.dailyFolderName}'),
     );
+    await calculateDir(
+      Directory('${appDir.path}/${AppConstants.contentFolderName}'),
+    );
 
     return totalBytes;
   }
@@ -346,28 +461,50 @@ class VideoStorageServiceImpl implements VideoStorageService {
   Future<void> clearAllVideos() async {
     final appDir = await _getAppDir();
 
-    final warmupDir = Directory(
-      '${appDir.path}/${AppConstants.warmupsFolderName}',
-    );
-    final dailyDir = Directory(
-      '${appDir.path}/${AppConstants.dailyFolderName}',
-    );
-
-    if (await warmupDir.exists()) {
-      await warmupDir.delete(recursive: true);
-      await warmupDir.create();
-    }
-
-    if (await dailyDir.exists()) {
-      await dailyDir.delete(recursive: true);
-      await dailyDir.create();
+    for (final folder in [
+      AppConstants.warmupsFolderName,
+      AppConstants.dailyFolderName,
+      AppConstants.contentFolderName,
+      AppConstants.exportsFolderName,
+    ]) {
+      final dir = Directory('${appDir.path}/$folder');
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+        await dir.create(recursive: true);
+      }
     }
 
     logger.i('All videos cleared');
+    _notifyChanged();
+  }
+
+  Future<File> _prepareNamedExportCopy(
+    String videoPath, {
+    String? exportBaseName,
+  }) async {
+    final source = File(videoPath);
+    if (exportBaseName == null || exportBaseName.trim().isEmpty) {
+      return source;
+    }
+    final appDir = await _getAppDir();
+    final exportsDir = Directory(
+      '${appDir.path}/${AppConstants.exportsFolderName}',
+    );
+    await exportsDir.create(recursive: true);
+
+    final safeBase = exportBaseName
+        .replaceAll(RegExp(r'\.mp4$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final target = File('${exportsDir.path}/$safeBase.mp4');
+    return source.copy(target.path);
   }
 
   @override
-  Future<bool> exportToGallery(String videoPath) async {
+  Future<bool> exportToGallery(
+    String videoPath, {
+    String? exportBaseName,
+  }) async {
+    File? tempCopy;
     try {
       final file = File(videoPath);
       if (!await file.exists()) {
@@ -375,10 +512,25 @@ class VideoStorageServiceImpl implements VideoStorageService {
         return false;
       }
 
-      // Use gal package to save directly to camera roll/gallery
-      // This does NOT show share dialog, it saves directly
-      await Gal.putVideo(videoPath, album: 'ConfidentCam');
-      logger.i('Video saved to gallery: $videoPath');
+      final hasAccess = await Gal.hasAccess(toAlbum: true);
+      if (!hasAccess) {
+        final granted = await Gal.requestAccess(toAlbum: true);
+        if (!granted) {
+          logger.w('Gallery permission denied');
+          return false;
+        }
+      }
+
+      final fileToExport = await _prepareNamedExportCopy(
+        videoPath,
+        exportBaseName: exportBaseName,
+      );
+      if (fileToExport.path != videoPath) {
+        tempCopy = fileToExport;
+      }
+
+      await Gal.putVideo(fileToExport.path, album: 'ConfidentCam');
+      logger.i('Video saved to gallery: ${fileToExport.path}');
       return true;
     } on GalException catch (e) {
       logger.e('Gal error exporting to gallery: ${e.type.name}', e);
@@ -386,11 +538,20 @@ class VideoStorageServiceImpl implements VideoStorageService {
     } catch (e) {
       logger.e('Error exporting to gallery', e);
       return false;
+    } finally {
+      if (tempCopy != null && await tempCopy.exists()) {
+        try {
+          await tempCopy.delete();
+        } catch (_) {}
+      }
     }
   }
 
   @override
-  Future<void> exportToFolder(String videoPath) async {
+  Future<void> exportToFolder(
+    String videoPath, {
+    String? exportBaseName,
+  }) async {
     try {
       final file = File(videoPath);
       if (!await file.exists()) {
@@ -398,31 +559,32 @@ class VideoStorageServiceImpl implements VideoStorageService {
         return;
       }
 
-      // Copy to exports folder with a user-friendly name
-      final appDir = await _getAppDir();
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final exportPath =
-          '${appDir.path}/${AppConstants.exportsFolderName}/'
-          'ConfidentCam_$timestamp.mp4';
+      final defaultName =
+          exportBaseName ??
+          file.path.split('/').last.replaceAll(RegExp(r'\.mp4$'), '');
+      final exportFile = await _prepareNamedExportCopy(
+        videoPath,
+        exportBaseName: defaultName,
+      );
 
-      await file.copy(exportPath);
-
-      // Use share to allow user to save to Files/Downloads
       await SharePlus.instance.share(
         ShareParams(
-          files: [XFile(exportPath)],
-          title: 'ConfidentCam Video Export',
+          files: [XFile(exportFile.path)],
+          title: defaultName,
         ),
       );
-      logger.i('Video exported to folder: $exportPath');
+      logger.i('Video exported to folder/share: ${exportFile.path}');
     } catch (e) {
       logger.e('Error exporting to folder', e);
     }
   }
 
-  /// Share video via apps (social media, messaging, etc.)
+  /// Share video via apps (WhatsApp, social media, messaging, etc.)
   @override
-  Future<void> shareVideo(String videoPath) async {
+  Future<void> shareVideo(
+    String videoPath, {
+    String? exportBaseName,
+  }) async {
     try {
       final file = File(videoPath);
       if (!await file.exists()) {
@@ -430,13 +592,21 @@ class VideoStorageServiceImpl implements VideoStorageService {
         return;
       }
 
+      final fileToShare = await _prepareNamedExportCopy(
+        videoPath,
+        exportBaseName: exportBaseName,
+      );
+
       await SharePlus.instance.share(
         ShareParams(
-          files: [XFile(videoPath)],
-          text: 'Check out my ConfidentCam video!',
+          files: [XFile(fileToShare.path)],
+          text:
+              exportBaseName != null
+                  ? 'Sharing $exportBaseName from ConfidentCam'
+                  : 'Check out my ConfidentCam video!',
         ),
       );
-      logger.i('Video shared: $videoPath');
+      logger.i('Video shared: ${fileToShare.path}');
     } catch (e) {
       logger.e('Error sharing video', e);
     }
@@ -447,32 +617,28 @@ class VideoStorageServiceImpl implements VideoStorageService {
     final videos = <VideoInfo>[];
     final appDir = await _getAppDir();
 
-    // Get warmup videos and group by warmup index to calculate take numbers
+    // 1. Warmup videos
     final warmupDir = Directory(
       '${appDir.path}/${AppConstants.warmupsFolderName}',
     );
     if (await warmupDir.exists()) {
-      // Group warmup files by index
       final warmupsByIndex = <int, List<Map<String, dynamic>>>{};
 
       await for (final entity in warmupDir.list()) {
         if (entity is File && entity.path.endsWith('.mp4')) {
           final stat = await entity.stat();
           final filename = entity.path.split('/').last;
-
-          // Extract warmup index
-          int warmupIndex = 0;
-          final match = RegExp(r'warmup_(\d+)').firstMatch(filename);
-          if (match != null) {
-            warmupIndex = int.parse(match.group(1)!);
-          }
+          final warmupIndex = _extractWarmupIndex(filename) ?? 0;
 
           warmupsByIndex.putIfAbsent(warmupIndex, () => []);
-          warmupsByIndex[warmupIndex]!.add({'path': entity.path, 'stat': stat});
+          warmupsByIndex[warmupIndex]!.add({
+            'path': entity.path,
+            'stat': stat,
+            'filename': filename,
+          });
         }
       }
 
-      // Sort and assign take numbers within each warmup index
       for (final warmupIndex in warmupsByIndex.keys) {
         final warmupFiles = warmupsByIndex[warmupIndex]!;
         warmupFiles.sort(
@@ -483,12 +649,13 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
         for (var i = 0; i < warmupFiles.length; i++) {
           final file = warmupFiles[i];
+          final filename = file['filename'] as String;
           videos.add(
             VideoInfo(
               path: file['path'] as String,
               type: 'warmup',
               dayOrWarmupIndex: warmupIndex,
-              takeNumber: i + 1,
+              takeNumber: _extractTakeNumber(filename, fallback: i + 1),
               createdAt: (file['stat'] as FileStat).modified,
               sizeBytes: (file['stat'] as FileStat).size,
             ),
@@ -497,7 +664,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
       }
     }
 
-    // Get daily videos
+    // 2. Daily challenge videos
     final dailyDir = Directory(
       '${appDir.path}/${AppConstants.dailyFolderName}',
     );
@@ -508,30 +675,23 @@ class VideoStorageServiceImpl implements VideoStorageService {
           final dayMatch = RegExp(r'day_(\d+)').firstMatch(dayName);
           if (dayMatch != null) {
             final dayNumber = int.parse(dayMatch.group(1)!);
-
-            // Collect all files for this day
             final dayFiles = <Map<String, dynamic>>[];
+
             await for (final entity in dayFolder.list()) {
               if (entity is File && entity.path.endsWith('.mp4')) {
                 final stat = await entity.stat();
                 final filename = entity.path.split('/').last;
-
-                // Try to extract take number from filename
-                int takeNumber = 1;
-                final takeMatch = RegExp(r'take_(\d+)').firstMatch(filename);
-                if (takeMatch != null) {
-                  takeNumber = int.parse(takeMatch.group(1)!);
-                }
-
                 dayFiles.add({
                   'path': entity.path,
                   'stat': stat,
-                  'takeNumber': takeNumber,
+                  'takeNumber': _extractTakeNumber(
+                    filename,
+                    fallback: dayFiles.length + 1,
+                  ),
                 });
               }
             }
 
-            // Sort by take number (or by date if take numbers are missing)
             dayFiles.sort(
               (a, b) =>
                   (a['takeNumber'] as int).compareTo(b['takeNumber'] as int),
@@ -554,21 +714,25 @@ class VideoStorageServiceImpl implements VideoStorageService {
       }
     }
 
-    // Get content creator videos
+    // 3. Content Creator videos
     final contentDir = Directory(
       '${appDir.path}/${AppConstants.contentFolderName}',
     );
     if (await contentDir.exists()) {
       final contentFiles = <Map<String, dynamic>>[];
-      
+
       await for (final entity in contentDir.list()) {
         if (entity is File && entity.path.endsWith('.mp4')) {
           final stat = await entity.stat();
-          contentFiles.add({'path': entity.path, 'stat': stat});
+          final filename = entity.path.split('/').last;
+          contentFiles.add({
+            'path': entity.path,
+            'stat': stat,
+            'filename': filename,
+          });
         }
       }
 
-      // Sort by creation time
       contentFiles.sort(
         (a, b) => (a['stat'] as FileStat).modified.compareTo(
           (b['stat'] as FileStat).modified,
@@ -577,20 +741,21 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
       for (var i = 0; i < contentFiles.length; i++) {
         final file = contentFiles[i];
+        final filename = file['filename'] as String;
         videos.add(
           VideoInfo(
             path: file['path'] as String,
             type: 'content',
             dayOrWarmupIndex: i,
-            takeNumber: i + 1,
+            takeNumber: _extractTakeNumber(filename, fallback: i + 1),
             createdAt: (file['stat'] as FileStat).modified,
             sizeBytes: (file['stat'] as FileStat).size,
+            title: _extractContentTitle(filename),
           ),
         );
       }
     }
 
-    // Sort by creation date (newest first)
     videos.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return videos;
   }

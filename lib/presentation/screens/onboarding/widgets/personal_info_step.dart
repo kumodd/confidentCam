@@ -5,11 +5,13 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/config/prompt_config.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../domain/entities/onboarding_data.dart';
+import '../../../bloc/auth/auth_bloc.dart';
+import '../../../bloc/auth/auth_state.dart';
 import '../../../bloc/onboarding/onboarding_bloc.dart';
 import '../../../bloc/onboarding/onboarding_event.dart';
 import '../../../bloc/onboarding/onboarding_state.dart';
 
-/// Step 1: Personal Info (name, age, location)
+/// Step 1: Minimal Personal Info (Name + Language upfront; optional details collapsible)
 class PersonalInfoStep extends StatefulWidget {
   final OnboardingInProgress state;
 
@@ -23,11 +25,27 @@ class PersonalInfoStepState extends State<PersonalInfoStep> {
   late TextEditingController _nameController;
   late TextEditingController _ageController;
   late TextEditingController _locationController;
+  bool _showMoreOptions = false;
 
   @override
   void initState() {
     super.initState();
-    _nameController = TextEditingController(text: widget.state.firstName ?? '');
+    String initialName = widget.state.firstName ?? '';
+    if (initialName.trim().isEmpty) {
+      try {
+        final authState = context.read<AuthBloc>().state;
+        if (authState is AuthSuccess &&
+            authState.user.displayName != null &&
+            authState.user.displayName!.trim().isNotEmpty) {
+          initialName = authState.user.displayName!.trim();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _updateInfo();
+          });
+        }
+      } catch (_) {}
+    }
+
+    _nameController = TextEditingController(text: initialName);
     _ageController = TextEditingController(
       text: widget.state.age?.toString() ?? '',
     );
@@ -62,12 +80,12 @@ class PersonalInfoStepState extends State<PersonalInfoStep> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            "Let's personalize your journey",
-            style: AppTypography.headingLarge(fontSize: 24),
+            'A quick setup',
+            style: AppTypography.headingLarge(fontSize: 25),
           ),
           const SizedBox(height: 6),
           Text(
-            "We'll create custom scripts just for you",
+            'Just your name and script language to personalize your 30-day scripts.',
             style: AppTypography.body(),
           ),
           const SizedBox(height: 22),
@@ -79,27 +97,9 @@ class PersonalInfoStepState extends State<PersonalInfoStep> {
               children: [
                 _buildTextField(
                   controller: _nameController,
-                  label: 'FIRST NAME',
+                  label: 'YOUR NAME',
                   hint: 'Enter your first name',
                   icon: Icons.person_outline_rounded,
-                  onChanged: (_) => _updateInfo(),
-                ),
-                const SizedBox(height: 16),
-                _buildTextField(
-                  controller: _ageController,
-                  label: 'AGE',
-                  hint: 'Enter your age',
-                  icon: Icons.cake_outlined,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  onChanged: (_) => _updateInfo(),
-                ),
-                const SizedBox(height: 16),
-                _buildTextField(
-                  controller: _locationController,
-                  label: 'LOCATION (CITY/TOWN)',
-                  hint: 'Where are you from?',
-                  icon: Icons.location_on_outlined,
                   onChanged: (_) => _updateInfo(),
                 ),
                 if (widget.state.languageOptions.isNotEmpty) ...[
@@ -118,61 +118,113 @@ class PersonalInfoStepState extends State<PersonalInfoStep> {
             ),
           ),
 
-          const SizedBox(height: 20),
+          const SizedBox(height: 14),
 
+          // Collapsible optional preferences so the screen stays minimal & clear
           SageCard(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.zero,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'SCRIPT STYLE',
-                  style: AppTypography.uppercaseLabel(
-                    fontSize: 11,
-                    color: AppColors.secondaryText,
+                InkWell(
+                  borderRadius: AppRadii.cardLargeBorder,
+                  onTap: () =>
+                      setState(() => _showMoreOptions = !_showMoreOptions),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 16,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.tune_rounded,
+                          size: 19,
+                          color: AppColors.primaryOlive,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Customize more (optional)',
+                            style: AppTypography.bodyStrong(fontSize: 14),
+                          ),
+                        ),
+                        Icon(
+                          _showMoreOptions
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          color: AppColors.secondaryText,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'How would you like your scripts to feel?',
-                  style: AppTypography.body(fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-                _buildPromptModeSelector(context),
-                const SizedBox(height: 18),
-                const Divider(),
-                const SizedBox(height: 16),
-                Text(
-                  'EXPRESSION STYLE',
-                  style: AppTypography.uppercaseLabel(
-                    fontSize: 11,
-                    color: AppColors.secondaryText,
+                if (_showMoreOptions) ...[
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildTextField(
+                          controller: _ageController,
+                          label: 'AGE (OPTIONAL)',
+                          hint: 'Enter your age',
+                          icon: Icons.cake_outlined,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          onChanged: (_) => _updateInfo(),
+                        ),
+                        const SizedBox(height: 16),
+                        _buildTextField(
+                          controller: _locationController,
+                          label: 'CITY / TOWN (OPTIONAL)',
+                          hint: 'Where are you from?',
+                          icon: Icons.location_on_outlined,
+                          onChanged: (_) => _updateInfo(),
+                        ),
+                        const SizedBox(height: 18),
+                        const Divider(),
+                        const SizedBox(height: 16),
+                        Text(
+                          'SCRIPT STYLE',
+                          style: AppTypography.uppercaseLabel(
+                            fontSize: 11,
+                            color: AppColors.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _buildPromptModeSelector(context),
+                        const SizedBox(height: 18),
+                        const Divider(),
+                        const SizedBox(height: 16),
+                        Text(
+                          'EXPRESSION STYLE',
+                          style: AppTypography.uppercaseLabel(
+                            fontSize: 11,
+                            color: AppColors.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _buildHumanTouchSelector(context),
+                        const SizedBox(height: 18),
+                        const Divider(),
+                        const SizedBox(height: 16),
+                        Text(
+                          'CULTURAL CONTEXT',
+                          style: AppTypography.uppercaseLabel(
+                            fontSize: 11,
+                            color: AppColors.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _buildCultureSelector(context),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'How polished should your scripts sound?',
-                  style: AppTypography.body(fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-                _buildHumanTouchSelector(context),
-                const SizedBox(height: 18),
-                const Divider(),
-                const SizedBox(height: 16),
-                Text(
-                  'CULTURAL CONTEXT',
-                  style: AppTypography.uppercaseLabel(
-                    fontSize: 11,
-                    color: AppColors.secondaryText,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Who is your primary audience?',
-                  style: AppTypography.body(fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-                _buildCultureSelector(context),
+                ],
               ],
             ),
           ),

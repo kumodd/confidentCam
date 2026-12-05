@@ -1,3 +1,4 @@
+import '../../domain/entities/daily_completion.dart';
 import '../../domain/entities/user_progress.dart';
 
 /// Data model for UserProgress entity with JSON serialization.
@@ -13,9 +14,13 @@ class UserProgressModel extends UserProgress {
     super.lastCompletedDate,
     super.challengeStartedAt,
     super.challengeCompletedAt,
+    super.completedDays = const [],
   });
 
-  factory UserProgressModel.fromJson(Map<String, dynamic> json) {
+  factory UserProgressModel.fromJson(
+    Map<String, dynamic> json, {
+    List<DailyCompletion> completedDays = const [],
+  }) {
     return UserProgressModel(
       userId: json['user_id'] as String,
       warmup0Complete: json['warmup_0_done'] as bool? ?? false,
@@ -36,6 +41,7 @@ class UserProgressModel extends UserProgress {
           json['challenge_completed_at'] != null
               ? DateTime.parse(json['challenge_completed_at'] as String)
               : null,
+      completedDays: completedDays,
     );
   }
 

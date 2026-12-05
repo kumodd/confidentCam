@@ -8,6 +8,7 @@ import '../../../../core/di/injection_container.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../services/video_storage_service.dart';
 import '../../../bloc/content_creator/content_creator_bloc.dart';
+import '../../../bloc/content_creator/content_creator_event.dart';
 import '../../../bloc/content_creator/content_creator_state.dart';
 
 /// Tab showing recorded content videos.
@@ -105,6 +106,7 @@ class MyVideosTab extends StatelessWidget {
         builder: (_) => _VideoPlayerScreen(
           videoPath: video.path,
           title: video.displayName,
+          onExport: () => _exportVideo(context, video),
         ),
       ),
     );
@@ -114,12 +116,12 @@ class MyVideosTab extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Delete Video'),
+        title: const Text('Delete Video'),
         content: Text('Delete "${video.displayName}"?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Cancel'),
+            child: const Text('Cancel'),
           ),
           TextButton(
             onPressed: () async {
@@ -127,8 +129,11 @@ class MyVideosTab extends StatelessWidget {
               final service = sl<VideoStorageService>();
               await service.deleteVideo(video.path);
               if (context.mounted) {
+                context.read<ContentCreatorBloc>().add(
+                  LoadContentVideos(userId),
+                );
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Video deleted')),
+                  const SnackBar(content: Text('Video deleted')),
                 );
               }
             },
@@ -146,44 +151,93 @@ class MyVideosTab extends StatelessWidget {
     showModalBottomSheet(
       context: context,
       backgroundColor: AppColors.background,
-      shape: RoundedRectangleBorder(
+      shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(
-                Icons.photo_library_outlined,
-                color: AppColors.secondaryGreen,
-              ),
-              title: Text('Save to Gallery', style: AppTypography.bodyStrong()),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final service = sl<VideoStorageService>();
-                await service.exportToGallery(video.path);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Saved to Photos')),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(
+                  Icons.photo_library_outlined,
+                  color: AppColors.secondaryGreen,
+                ),
+                title: Text('Save to Gallery', style: AppTypography.bodyStrong()),
+                subtitle: Text(
+                  'Export to device Photos / Gallery',
+                  style: AppTypography.body(fontSize: 12.5),
+                ),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final service = sl<VideoStorageService>();
+                  final ok = await service.exportToGallery(
+                    video.path,
+                    exportBaseName: video.formattedBaseName,
                   );
-                }
-              },
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.share_outlined,
-                color: AppColors.primaryOlive,
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? 'Saved "${video.formattedBaseName}.mp4" to Gallery!'
+                              : 'Could not save to Gallery. Try Export to Files.',
+                        ),
+                        backgroundColor:
+                            ok ? AppColors.secondaryGreen : AppColors.error,
+                      ),
+                    );
+                  }
+                },
               ),
-              title: Text('Share', style: AppTypography.bodyStrong()),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final service = sl<VideoStorageService>();
-                await service.shareVideo(video.path);
-              },
-            ),
-          ],
+              ListTile(
+                leading: Icon(
+                  Icons.folder_outlined,
+                  color: AppColors.primaryOlive,
+                ),
+                title: Text(
+                  'Export to External Storage / Files',
+                  style: AppTypography.bodyStrong(),
+                ),
+                subtitle: Text(
+                  'Save "${video.formattedBaseName}.mp4" to a folder',
+                  style: AppTypography.body(fontSize: 12.5),
+                ),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final service = sl<VideoStorageService>();
+                  await service.exportToFolder(
+                    video.path,
+                    exportBaseName: video.formattedBaseName,
+                  );
+                },
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.send_rounded,
+                  color: AppColors.primaryOlive,
+                ),
+                title: Text(
+                  'Send / Share to Anyone',
+                  style: AppTypography.bodyStrong(),
+                ),
+                subtitle: Text(
+                  'WhatsApp, Telegram, Email, or any app',
+                  style: AppTypography.body(fontSize: 12.5),
+                ),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final service = sl<VideoStorageService>();
+                  await service.shareVideo(
+                    video.path,
+                    exportBaseName: video.formattedBaseName,
+                  );
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -258,9 +312,9 @@ class _VideoCard extends StatelessWidget {
               children: [
                 Text(
                   video.displayName,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: AppTypography.bodyStrong(fontSize: 14),
+                  style: AppTypography.bodyStrong(fontSize: 13),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -338,8 +392,13 @@ class _VideoCard extends StatelessWidget {
 class _VideoPlayerScreen extends StatefulWidget {
   final String videoPath;
   final String title;
+  final VoidCallback? onExport;
 
-  const _VideoPlayerScreen({required this.videoPath, required this.title});
+  const _VideoPlayerScreen({
+    required this.videoPath,
+    required this.title,
+    this.onExport,
+  });
 
   @override
   State<_VideoPlayerScreen> createState() => _VideoPlayerScreenState();
@@ -383,6 +442,14 @@ class _VideoPlayerScreenState extends State<_VideoPlayerScreen> {
         backgroundColor: Colors.black,
         foregroundColor: const Color(0xFFF7F8F0),
         title: Text(widget.title),
+        actions: [
+          if (widget.onExport != null)
+            IconButton(
+              tooltip: 'Export / Share',
+              icon: const Icon(Icons.ios_share_rounded),
+              onPressed: widget.onExport,
+            ),
+        ],
       ),
       body: Center(
         child: _isInitialized && _controller != null

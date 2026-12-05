@@ -24,6 +24,43 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<EmailOtpRequested>(_onEmailOtpRequested);
     on<EmailOtpSubmitted>(_onEmailOtpSubmitted);
     on<ResendEmailOtpRequested>(_onResendEmailOtp);
+    on<DisplayNameLocallyUpdated>(_onDisplayNameLocallyUpdated);
+    on<GoogleSignInRequested>(_onGoogleSignInRequested);
+  }
+
+  Future<void> _onGoogleSignInRequested(
+    GoogleSignInRequested event,
+    Emitter<AuthState> emit,
+  ) async {
+    emit(const AuthLoading());
+    final result = await authRepository.signInWithGoogle();
+    result.fold(
+      (failure) {
+        logger.e('Google sign-in failed: ${failure.message}');
+        emit(AuthFailure(message: failure.message));
+      },
+      (_) {
+        logger.i('Google OAuth browser flow launched');
+        // Return to idle logged-out state until the OAuth callback arrives and
+        // triggers SessionCheckRequested.
+        emit(const AuthLoggedOut());
+      },
+    );
+  }
+
+  void _onDisplayNameLocallyUpdated(
+    DisplayNameLocallyUpdated event,
+    Emitter<AuthState> emit,
+  ) {
+    final current = state;
+    if (current is AuthSuccess) {
+      emit(
+        AuthSuccess(
+          user: current.user.copyWith(displayName: event.displayName),
+          isNewUser: false,
+        ),
+      );
+    }
   }
 
   Future<void> _onSessionCheck(

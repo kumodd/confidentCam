@@ -34,6 +34,9 @@ abstract class SupabaseAuthDataSource {
     String password,
   );
 
+  /// Sign in with Google OAuth via Supabase.
+  Future<void> signInWithGoogle();
+
   /// Get current session user.
   Future<Map<String, dynamic>?> getCurrentUser();
 
@@ -596,6 +599,41 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
     } catch (e) {
       logger.e('❌ Unexpected error during email signin', e);
       throw app.ServerException(message: 'Failed to sign in', originalError: e);
+    }
+  }
+
+  @override
+  Future<void> signInWithGoogle() async {
+    try {
+      logger.i('Starting Google OAuth sign-in');
+      final launched = await client.auth
+          .signInWithOAuth(
+            OAuthProvider.google,
+            redirectTo: 'io.confidentcam.app://login-callback',
+            authScreenLaunchMode: LaunchMode.externalApplication,
+          )
+          .timeout(_apiTimeout);
+      if (!launched) {
+        throw const app.AuthException(
+          message: 'Could not launch Google Sign-In',
+          code: 'auth/google-launch-failed',
+        );
+      }
+    } on AuthException catch (e) {
+      logger.e('Supabase Auth error during Google sign-in', e);
+      throw app.AuthException(
+        message: e.message,
+        code: e.statusCode,
+        originalError: e,
+      );
+    } on app.AuthException {
+      rethrow;
+    } catch (e) {
+      logger.e('Unexpected error during Google sign-in', e);
+      throw app.ServerException(
+        message: 'Failed to start Google Sign-In',
+        originalError: e,
+      );
     }
   }
 

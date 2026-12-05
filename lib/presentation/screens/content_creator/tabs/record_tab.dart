@@ -1,9 +1,12 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../../core/config/app_config.dart';
+import '../../../../core/config/remote_config_service.dart';
 import '../../../../core/di/injection_container.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/script_sentence_matcher.dart';
@@ -122,6 +125,10 @@ class RecordTab extends StatelessWidget {
         final selectedScript =
             state is ContentCreatorLoaded ? state.selectedScript : null;
 
+        final remoteConfig =
+            sl.isRegistered<RemoteConfigService>()
+                ? sl<RemoteConfigService>()
+                : null;
         return UnifiedRecordingView(
           scriptTitle: selectedScript?.title ?? 'Script',
           sections: _buildSections(selectedScript),
@@ -131,7 +138,12 @@ class RecordTab extends StatelessWidget {
           showCloseButton: true,
           showCoachTips: false,
           showQualitySelector: true,
-          maxDurationSeconds: 300,
+          maxDurationSeconds:
+              remoteConfig?.maxRecordingDurationSeconds ??
+              AppConfig.maxRecordingDurationSeconds,
+          minDurationSeconds:
+              remoteConfig?.minRecordingDurationSeconds ??
+              AppConfig.minRecordingDurationSeconds,
           onClose: () {
             ContentCreatorTabController.of(context)?.switchToTab(1);
           },
@@ -198,7 +210,11 @@ class _ContentPostRecordReviewScreenState
 
   @override
   Widget build(BuildContext context) {
-    final mediaPad = MediaQuery.paddingOf(context);
+    final pad = MediaQuery.paddingOf(context);
+    final viewPad = MediaQuery.viewPaddingOf(context);
+    final topInset = math.max(pad.top, viewPad.top);
+    final bottomInset = math.max(pad.bottom, viewPad.bottom);
+    final safeBottomOffset = bottomInset > 0 ? bottomInset + 16.0 : 52.0;
     final ctrl = _controller;
 
     return Scaffold(
@@ -254,7 +270,7 @@ class _ContentPostRecordReviewScreenState
 
           // Top title pill
           Positioned(
-            top: mediaPad.top + 10,
+            top: topInset + 10,
             left: 16,
             right: 16,
             child: Row(
@@ -307,42 +323,61 @@ class _ContentPostRecordReviewScreenState
             ),
           ),
 
-          // Bottom Retake / Save actions
+          // Bottom Retake / Save actions (always clears Android system nav bar)
           Positioned(
             left: 18,
             right: 18,
-            bottom: mediaPad.bottom + 18,
-            child: Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => Navigator.of(context).pop(false),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFF7F8F0),
-                      backgroundColor: Colors.black.withValues(alpha: 0.62),
-                      side: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.35),
+            bottom: safeBottomOffset,
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF121512).withValues(alpha: 0.90),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.16),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.of(context).pop(false),
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: const Color(0xFF232923),
+                        foregroundColor: const Color(0xFFF7F8F0),
+                        side: const BorderSide(
+                          color: Color(0xFF6E776E),
+                          width: 1.4,
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 15),
                       ),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      icon: const Icon(
+                        Icons.replay_rounded,
+                        size: 19,
+                        color: Color(0xFFF7F8F0),
+                      ),
+                      label: const Text('Retake'),
                     ),
-                    icon: const Icon(Icons.refresh_rounded, size: 19),
-                    label: const Text('Retake'),
                   ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () => Navigator.of(context).pop(true),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryOlive,
-                      foregroundColor: const Color(0xFFF7F8F0),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () => Navigator.of(context).pop(true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFC6CC66),
+                        foregroundColor: const Color(0xFF141914),
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                      ),
+                      icon: const Icon(
+                        Icons.check_rounded,
+                        size: 19,
+                        color: Color(0xFF141914),
+                      ),
+                      label: const Text('Save Video'),
                     ),
-                    icon: const Icon(Icons.check_rounded, size: 19),
-                    label: const Text('Save Video'),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],

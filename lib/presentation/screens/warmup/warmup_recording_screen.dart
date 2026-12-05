@@ -1,14 +1,23 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_easyloading/flutter_easyloading.dart';
 
+import '../../../core/config/app_config.dart';
+import '../../../core/config/remote_config_service.dart';
+import '../../../core/di/injection_container.dart';
 import '../../../core/utils/script_sentence_matcher.dart';
 import '../../../domain/entities/warmup.dart';
+import '../../../domain/repositories/auth_repository.dart';
+import '../../../domain/repositories/progress_repository.dart';
+import '../../../services/video_storage_service.dart';
+import '../../bloc/progress/progress_bloc.dart';
 import '../../bloc/warmup/warmup_bloc.dart';
 import '../../bloc/warmup/warmup_event.dart';
 import '../../bloc/warmup/warmup_state.dart';
 import '../../widgets/camera/unified_recording_view.dart';
-import 'warmup_playback_screen.dart';
+import '../../widgets/camera/video_preview_review_screen.dart';
 
 /// Recording mode to distinguish between warmup and daily challenge.
 enum RecordingMode { warmup, dailyChallenge }
@@ -135,19 +144,75 @@ class _WarmupRecordingScreenState extends State<WarmupRecordingScreen> {
   Future<void> _handleRecordingCompleted(String videoPath) async {
     if (!mounted) return;
     if (widget.mode == RecordingMode.warmup) {
-      context.read<WarmupBloc>().add(WarmupRecordingStopped(videoPath));
-      Navigator.of(context).pushReplacement(
+      final action = await Navigator.of(context).push<PostRecordReviewAction>(
         MaterialPageRoute(
           builder:
-              (_) => BlocProvider.value(
-                value: context.read<WarmupBloc>(),
-                child: WarmupPlaybackScreen(
-                  warmupIndex: widget.warmupIndex,
-                  videoPath: videoPath,
-                ),
+              (_) => VideoPreviewReviewScreen(
+                videoPath: videoPath,
+                title:
+                    'Warmup ${widget.warmupIndex + 1} • ${_warmup?.title ?? 'Preview'}',
+                saveLabel: 'Save & Continue',
               ),
         ),
       );
+
+      if (!mounted) return;
+
+      if (action != PostRecordReviewAction.save) {
+        try {
+          final tempFile = File(videoPath);
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (_) {}
+        // On Retake: stay right on WarmupRecordingScreen ready for next take.
+        if (action == PostRecordReviewAction.cancel && mounted) {
+          Navigator.of(context).pop(false);
+        }
+        return;
+      }
+
+      EasyLoading.show(status: 'Saving warmup...');
+      try {
+        final storageService = sl<VideoStorageService>();
+        final savedPath = await storageService.saveVideo(
+          tempPath: videoPath,
+          type: 'warmup',
+          dayOrWarmupIndex: widget.warmupIndex,
+          takeNumber: 1,
+        );
+
+        try {
+          if (videoPath != savedPath) {
+            final tempFile = File(videoPath);
+            if (await tempFile.exists()) await tempFile.delete();
+          }
+        } catch (_) {}
+
+        final userId =
+            widget.userId ??
+            (mounted ? context.read<WarmupBloc>().userId : null) ??
+            sl<AuthRepository>().currentUserId;
+
+        if (userId != null && userId.isNotEmpty) {
+          await sl<ProgressRepository>().completeWarmup(
+            userId: userId,
+            warmupIndex: widget.warmupIndex,
+            videoPath: savedPath,
+          );
+          if (mounted) {
+            context.read<ProgressBloc>().add(ProgressLoaded(userId));
+            context.read<WarmupBloc>().add(WarmupStatusLoaded(userId));
+          }
+        }
+        EasyLoading.dismiss();
+        if (mounted) {
+          Navigator.of(context).pop(true);
+        }
+      } catch (e) {
+        EasyLoading.dismiss();
+        EasyLoading.showError('Failed to save warmup video');
+      }
     } else {
       Navigator.of(context).pop(videoPath);
     }
@@ -155,7 +220,20 @@ class _WarmupRecordingScreenState extends State<WarmupRecordingScreen> {
 
   Widget _buildRecordingView(String scriptText) {
     final isWarmup = widget.mode == RecordingMode.warmup;
-    final maxDuration = isWarmup ? (_warmup?.durationSeconds ?? 60) : 300;
+    final remoteConfig =
+        sl.isRegistered<RemoteConfigService>()
+            ? sl<RemoteConfigService>()
+            : null;
+    final warmupMax =
+        remoteConfig?.warmupMaxDurationSeconds ??
+        AppConfig.warmupMaxDurationSeconds;
+    final dailyMax =
+        remoteConfig?.maxRecordingDurationSeconds ??
+        AppConfig.maxRecordingDurationSeconds;
+    final minDuration =
+        remoteConfig?.minRecordingDurationSeconds ??
+        AppConfig.minRecordingDurationSeconds;
+    final maxDuration = isWarmup ? warmupMax : dailyMax;
     final title =
         isWarmup
             ? (_warmup?.title ?? 'Warmup ${widget.warmupIndex + 1}')
@@ -169,7 +247,8 @@ class _WarmupRecordingScreenState extends State<WarmupRecordingScreen> {
       showCoachTips: true,
       showQualitySelector: true,
       maxDurationSeconds: maxDuration,
-      progressTargetSeconds: isWarmup ? _warmup?.durationSeconds : null,
+      minDurationSeconds: minDuration,
+      progressTargetSeconds: isWarmup ? warmupMax : null,
       onRecordingStarted: () {
         if (isWarmup) {
           context.read<WarmupBloc>().add(WarmupRecordingStarted());

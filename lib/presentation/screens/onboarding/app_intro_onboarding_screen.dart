@@ -1,20 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../../core/config/app_config.dart';
+import '../../../core/config/remote_config_service.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../data/datasources/local/hive_settings_datasource.dart';
 
-/// 5-Screen Onboarding Walkthrough introducing ConfidentCam's core features
-/// in the signature sage & olive design language (Light & Dark adaptive).
+/// Minimal 3-slide intro onboarding with one clear thought per screen.
 class AppIntroOnboardingScreen extends StatefulWidget {
   final VoidCallback? onFinished;
 
-  const AppIntroOnboardingScreen({
-    super.key,
-    this.onFinished,
-  });
+  const AppIntroOnboardingScreen({super.key, this.onFinished});
 
   @override
   State<AppIntroOnboardingScreen> createState() =>
@@ -24,7 +22,30 @@ class AppIntroOnboardingScreen extends StatefulWidget {
 class _AppIntroOnboardingScreenState extends State<AppIntroOnboardingScreen> {
   final PageController _pageController = PageController();
   int _currentPage = 0;
-  static const int _totalPages = 5;
+
+  static const _slides = [
+    _IntroSlideData(
+      icon: Icons.videocam_rounded,
+      eyebrow: '30-DAY HABIT',
+      title: 'One short video a day',
+      description:
+          'Build calm, natural camera confidence in 30 days — one guided take at a time.',
+    ),
+    _IntroSlideData(
+      icon: Icons.auto_stories_rounded,
+      eyebrow: 'WARMUPS & TELEPROMPTER',
+      title: 'Warm up, read, record',
+      description:
+          'Start with 3 quick warmups, then speak effortlessly with a built-in teleprompter right by your lens.',
+    ),
+    _IntroSlideData(
+      icon: Icons.video_library_rounded,
+      eyebrow: 'PRIVATE & YOURS',
+      title: 'Review, save, or share',
+      description:
+          'Preview every take to retake or save it privately on your device — export to Gallery or share anytime.',
+    ),
+  ];
 
   @override
   void dispose() {
@@ -49,9 +70,9 @@ class _AppIntroOnboardingScreenState extends State<AppIntroOnboardingScreen> {
   }
 
   void _nextPage() {
-    if (_currentPage < _totalPages - 1) {
+    if (_currentPage < _slides.length - 1) {
       _pageController.nextPage(
-        duration: const Duration(milliseconds: 280),
+        duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
       );
     } else {
@@ -62,7 +83,7 @@ class _AppIntroOnboardingScreenState extends State<AppIntroOnboardingScreen> {
   void _prevPage() {
     if (_currentPage > 0) {
       _pageController.previousPage(
-        duration: const Duration(milliseconds: 280),
+        duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
       );
     }
@@ -70,25 +91,35 @@ class _AppIntroOnboardingScreenState extends State<AppIntroOnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isLast = _currentPage == _slides.length - 1;
+    final appName =
+        sl.isRegistered<RemoteConfigService>()
+            ? sl<RemoteConfigService>().appName
+            : AppConfig.appName;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
         child: Column(
           children: [
-            // Top bar with step badge and Skip button
+            // Minimal top bar: step indicator + Skip
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 16, 4),
+              padding: const EdgeInsets.fromLTRB(22, 12, 14, 0),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  OlivePillBadge(
-                    label: 'STEP 0${_currentPage + 1} OF 0$_totalPages',
-                    icon: Icons.auto_awesome_outlined,
+                  Text(
+                    appName,
+                    style: GoogleFonts.manrope(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.primaryText,
+                    ),
                   ),
                   TextButton(
                     onPressed: _completeIntro,
                     child: Text(
-                      _currentPage == _totalPages - 1 ? 'Done' : 'Skip',
+                      isLast ? 'Done' : 'Skip',
                       style: GoogleFonts.manrope(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
@@ -100,45 +131,41 @@ class _AppIntroOnboardingScreenState extends State<AppIntroOnboardingScreen> {
               ),
             ),
 
-            // 5 Onboarding Slides
+            // Minimal centered slides
             Expanded(
-              child: PageView(
+              child: PageView.builder(
                 controller: _pageController,
+                itemCount: _slides.length,
                 onPageChanged: (index) => setState(() => _currentPage = index),
-                children: [
-                  _buildSlide1ConfidenceArc(),
-                  _buildSlide2Warmups(),
-                  _buildSlide3Teleprompter(),
-                  _buildSlide4AiScriptStudio(),
-                  _buildSlide5ReflectionAndProgress(),
-                ],
+                itemBuilder: (context, index) => _buildSlide(_slides[index]),
               ),
             ),
 
-            // Bottom indicator + Back / Next controls
+            // Bottom pagination dots & clean actions
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
               child: Column(
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
-                    children: List.generate(_totalPages, (index) {
-                      final isSelected = index == _currentPage;
+                    children: List.generate(_slides.length, (index) {
+                      final active = index == _currentPage;
                       return AnimatedContainer(
                         duration: const Duration(milliseconds: 220),
                         margin: const EdgeInsets.symmetric(horizontal: 4),
-                        width: isSelected ? 28 : 8,
+                        width: active ? 26 : 8,
                         height: 8,
                         decoration: BoxDecoration(
-                          color: isSelected
-                              ? AppColors.primaryOlive
-                              : AppColors.divider,
-                          borderRadius: BorderRadius.circular(4),
+                          color:
+                              active
+                                  ? AppColors.primaryOlive
+                                  : AppColors.divider,
+                          borderRadius: BorderRadius.circular(999),
                         ),
                       );
                     }),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 22),
                   Row(
                     children: [
                       if (_currentPage > 0) ...[
@@ -169,14 +196,10 @@ class _AppIntroOnboardingScreenState extends State<AppIntroOnboardingScreen> {
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Text(
-                                _currentPage == _totalPages - 1
-                                    ? 'Get Started'
-                                    : 'Continue',
-                              ),
+                              Text(isLast ? 'Get Started' : 'Continue'),
                               const SizedBox(width: 8),
                               Icon(
-                                _currentPage == _totalPages - 1
+                                isLast
                                     ? Icons.check_rounded
                                     : Icons.arrow_forward_rounded,
                                 size: 19,
@@ -196,443 +219,67 @@ class _AppIntroOnboardingScreenState extends State<AppIntroOnboardingScreen> {
     );
   }
 
-  /// Slide 1: 30-Day Camera Confidence Journey
-  Widget _buildSlide1ConfidenceArc() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+  Widget _buildSlide(_IntroSlideData slide) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Center(
-            child: OliveArcGauge(
-              progress: 0.92,
-              primaryValue: '30',
-              primaryUnit: 'd',
-              statusLabel: 'CAMERA CONFIDENCE',
-              pillText: '1 Video Challenge / Day',
-              size: 248,
+          Container(
+            width: 112,
+            height: 112,
+            decoration: BoxDecoration(
+              color: AppColors.olivePillFill,
+              shape: BoxShape.circle,
+              border: Border.all(color: AppColors.olivePillBorder, width: 1.6),
+            ),
+            child: Icon(
+              slide.icon,
+              size: 48,
+              color: AppColors.primaryOlive,
             ),
           ),
-          const SizedBox(height: 6),
-          const SageStatusCard(
-            title: 'Structured 30-Day Habit',
-            subtitle:
-                'Overcome camera shyness through short, guided daily recordings designed for real growth',
-            actionLabel: 'Active',
-          ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 28),
           Text(
-            'Speak on Camera with Natural Confidence',
-            style: AppTypography.headingLarge(fontSize: 23),
+            slide.eyebrow,
+            style: AppTypography.uppercaseLabel(
+              fontSize: 11.5,
+              color: AppColors.secondaryGreen,
+              letterSpacing: 1.6,
+            ),
             textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Whether you are creating content, leading meetings, or sharing your story, ConfidentCam turns camera anxiety into calm, authentic presence in 30 days.',
-            style: AppTypography.body(fontSize: 14),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Slide 2: 3-Stage Progressive Warmups
-  Widget _buildSlide2Warmups() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildWarmupPreviewCard(
-            step: 'WARMUP 01',
-            title: 'Deep Breathing & Presence',
-            subtitle: 'Calm your nerves and center your voice',
-            duration: '~1 min',
-            isDone: true,
           ),
           const SizedBox(height: 10),
-          _buildWarmupPreviewCard(
-            step: 'WARMUP 02',
-            title: 'Genuine Smile & Eye Contact',
-            subtitle: 'Relax facial tension and connect with the lens',
-            duration: '~1 min',
-            isDone: true,
-          ),
-          const SizedBox(height: 10),
-          _buildWarmupPreviewCard(
-            step: 'WARMUP 03',
-            title: 'Vocal Energy & Pacing',
-            subtitle: 'Project clearly without rushing your thoughts',
-            duration: '~1 min',
-            isDone: false,
-          ),
-          const SizedBox(height: 18),
           Text(
-            '3 Guided Warmups Before Day 1',
-            style: AppTypography.headingLarge(fontSize: 23),
+            slide.title,
+            style: AppTypography.headingLarge(fontSize: 28),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 14),
           Text(
-            'No cold starts. Complete three 60-second warmup exercises to relax your breathing, expression, and voice before unlocking your 30-day challenge.',
-            style: AppTypography.body(fontSize: 14),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWarmupPreviewCard({
-    required String step,
-    required String title,
-    required String subtitle,
-    required String duration,
-    required bool isDone,
-  }) {
-    return SageCard(
-      padding: EdgeInsets.zero,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      isDone
-                          ? Icons.check_circle_rounded
-                          : Icons.play_circle_outline_rounded,
-                      size: 17,
-                      color: isDone
-                          ? AppColors.secondaryGreen
-                          : AppColors.primaryOlive,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      step,
-                      style: AppTypography.uppercaseLabel(
-                        fontSize: 10.5,
-                        color: isDone
-                            ? AppColors.secondaryGreen
-                            : AppColors.secondaryText,
-                      ),
-                    ),
-                  ],
-                ),
-                OlivePillBadge(label: isDone ? 'Completed' : duration),
-              ],
+            slide.description,
+            style: AppTypography.body(
+              fontSize: 15.5,
+              color: AppColors.secondaryText,
             ),
-          ),
-          Container(height: 1.2, color: AppColors.divider),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: AppTypography.sectionTitle(fontSize: 15.5),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        style: AppTypography.body(fontSize: 12.5),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: AppColors.secondaryText,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Slide 3: Smart Teleprompter Overlay
-  Widget _buildSlide3Teleprompter() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SageCard(
-            padding: EdgeInsets.zero,
-            borderColor: AppColors.olivePillBorder,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const OlivePillBadge(
-                        label: 'Day 1 • Teleprompter',
-                        icon: Icons.videocam_outlined,
-                      ),
-                      Text(
-                        '1.0x AUTO-SCROLL',
-                        style: AppTypography.uppercaseLabel(
-                          fontSize: 10.5,
-                          color: AppColors.secondaryGreen,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Container(height: 1.2, color: AppColors.divider),
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const OlivePillBadge(label: 'HOOK'),
-                      const SizedBox(height: 6),
-                      Text(
-                        '"Hi everyone! Today is Day 1 of building my camera confidence..."',
-                        style: AppTypography.bodyStrong(fontSize: 14.5),
-                      ),
-                      const SizedBox(height: 10),
-                      const OlivePillBadge(label: 'KEY TAKEAWAY'),
-                      const SizedBox(height: 6),
-                      Text(
-                        '"Progress beats perfection — showing up every day is what counts."',
-                        style: AppTypography.body(
-                          fontSize: 13.5,
-                          color: AppColors.primaryText,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: const [
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.speed_outlined,
-                  label: 'SCROLL SPEED',
-                  value: '0.5x – 3.0x',
-                  subtitle: 'Live pace control',
-                ),
-              ),
-              SizedBox(width: 12),
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.visibility_outlined,
-                  label: 'EYE LINE',
-                  value: 'Top Lens',
-                  subtitle: 'Natural eye contact',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          Text(
-            'Built-In Teleprompter Near the Lens',
-            style: AppTypography.headingLarge(fontSize: 23),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Never blank out mid-sentence. Your script scrolls right below the front camera lens with customizable speed, font size, height, and opacity.',
-            style: AppTypography.body(fontSize: 14),
             textAlign: TextAlign.center,
           ),
         ],
       ),
     );
   }
+}
 
-  /// Slide 4: AI Content Creator Studio & Multi-Language Scripts
-  Widget _buildSlide4AiScriptStudio() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: const [
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.auto_awesome_outlined,
-                  label: 'AI STUDIO',
-                  value: '3-Part Script',
-                  subtitle: 'Hook • Body • Close',
-                  showWaveAccent: true,
-                ),
-              ),
-              SizedBox(width: 12),
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.language_rounded,
-                  label: 'LANGUAGES',
-                  value: 'EN • HI',
-                  subtitle: 'English & Hinglish',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: const [
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.theater_comedy_outlined,
-                  label: 'TONE',
-                  value: '5 Styles',
-                  subtitle: 'Casual to Authority',
-                ),
-              ),
-              SizedBox(width: 12),
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.edit_note_rounded,
-                  label: 'CUSTOM',
-                  value: 'Markdown',
-                  subtitle: 'Write & highlight',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          const SageStatusCard(
-            title: 'Personalized to Your Niche',
-            subtitle:
-                'Generate instant scripts for any topic, target audience, and cultural context',
-            actionLabel: 'AI Ready',
-          ),
-          const SizedBox(height: 18),
-          Text(
-            'AI Script Generator & Creator Studio',
-            style: AppTypography.headingLarge(fontSize: 23),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Create structured Hook-Body-Ending scripts in seconds or write your own with bold keyword highlights for effortless delivery.',
-            style: AppTypography.body(fontSize: 14),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
+class _IntroSlideData {
+  final IconData icon;
+  final String eyebrow;
+  final String title;
+  final String description;
 
-  /// Slide 5: Mindful Self-Reflection & Local Video Vault
-  Widget _buildSlide5ReflectionAndProgress() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: const [
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.local_fire_department_outlined,
-                  label: 'STREAK',
-                  value: 'Daily Habit',
-                  subtitle: 'Track best streak',
-                  showWaveAccent: true,
-                ),
-              ),
-              SizedBox(width: 12),
-              Expanded(
-                child: SageMetricCard(
-                  icon: Icons.checklist_rtl_rounded,
-                  label: 'REFLECTION',
-                  value: '6 Checks',
-                  subtitle: 'Mindful self-review',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SageCard(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'POST-RECORDING CHECKLIST',
-                      style: AppTypography.uppercaseLabel(fontSize: 11),
-                    ),
-                    const OlivePillBadge(label: '3/3 Minimum'),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _buildChecklistPreviewItem('I looked at the camera lens'),
-                const SizedBox(height: 8),
-                _buildChecklistPreviewItem(
-                  'I spoke clearly and at a good pace',
-                ),
-                const SizedBox(height: 8),
-                _buildChecklistPreviewItem(
-                  'I felt more confident than yesterday',
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          Text(
-            'Track Streaks & Own Your Recordings',
-            style: AppTypography.headingLarge(fontSize: 23),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Compare multiple takes, reflect on your delivery after each session, and keep all your recorded videos privately on your device.',
-            style: AppTypography.body(fontSize: 14),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildChecklistPreviewItem(String text) {
-    return Row(
-      children: [
-        Container(
-          width: 22,
-          height: 22,
-          decoration: BoxDecoration(
-            color: AppColors.secondaryGreen,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Icon(
-            Icons.check_rounded,
-            size: 15,
-            color: AppColors.background,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            text,
-            style: AppTypography.bodyStrong(fontSize: 14),
-          ),
-        ),
-      ],
-    );
-  }
+  const _IntroSlideData({
+    required this.icon,
+    required this.eyebrow,
+    required this.title,
+    required this.description,
+  });
 }

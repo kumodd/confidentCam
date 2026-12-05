@@ -20,16 +20,31 @@ class MyVideosScreen extends StatefulWidget {
 class _MyVideosScreenState extends State<MyVideosScreen> {
   List<VideoInfo> _videos = [];
   bool _isLoading = true;
+  String _selectedFilter = 'all'; // 'all', 'daily', 'warmup', 'content'
+  late final VideoStorageService _storageService;
 
   @override
   void initState() {
     super.initState();
+    _storageService = sl<VideoStorageService>();
+    _storageService.videosVersion.addListener(_onVideosChanged);
     _loadVideos();
   }
 
+  @override
+  void dispose() {
+    _storageService.videosVersion.removeListener(_onVideosChanged);
+    super.dispose();
+  }
+
+  void _onVideosChanged() {
+    if (mounted) {
+      _loadVideos();
+    }
+  }
+
   Future<void> _loadVideos() async {
-    final service = sl<VideoStorageService>();
-    final videos = await service.getAllVideos();
+    final videos = await _storageService.getAllVideos();
     if (mounted) {
       setState(() {
         _videos = videos;
@@ -38,62 +53,165 @@ class _MyVideosScreenState extends State<MyVideosScreen> {
     }
   }
 
+  List<VideoInfo> get _filteredVideos {
+    if (_selectedFilter == 'all') return _videos;
+    return _videos.where((v) => v.type == _selectedFilter).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final visibleVideos = _filteredVideos;
+
     return Container(
       color: AppColors.background,
       child: SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(22, 16, 22, 12),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'My Videos',
-                      style: AppTypography.headingLarge(fontSize: 25),
-                    ),
-                    OlivePillBadge(
-                      label: '${_videos.length} Saved',
-                      icon: Icons.videocam_outlined,
-                    ),
-                  ],
+        child: RefreshIndicator(
+          color: AppColors.primaryOlive,
+          onRefresh: _loadVideos,
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 16, 22, 10),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'My Videos',
+                        style: AppTypography.headingLarge(fontSize: 25),
+                      ),
+                      OlivePillBadge(
+                        label: '${_videos.length} Saved',
+                        icon: Icons.videocam_outlined,
+                      ),
+                    ],
+                  ),
                 ),
               ),
+              if (!_isLoading && _videos.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: _buildFilterBar(),
+                ),
+              if (_isLoading)
+                SliverFillRemaining(
+                  child: Center(
+                    child: CircularProgressIndicator(
+                      color: AppColors.primaryOlive,
+                    ),
+                  ),
+                )
+              else if (_videos.isEmpty)
+                SliverFillRemaining(child: _buildEmptyState())
+              else if (visibleVideos.isEmpty)
+                SliverFillRemaining(child: _buildFilteredEmptyState())
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
+                  sliver: SliverGrid(
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          mainAxisSpacing: 14,
+                          crossAxisSpacing: 14,
+                          childAspectRatio: 0.72,
+                        ),
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) => _VideoCard(
+                        video: visibleVideos[index],
+                        onDelete: () => _deleteVideo(visibleVideos[index]),
+                        onExport: () => _exportVideo(visibleVideos[index]),
+                      ),
+                      childCount: visibleVideos.length,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilterBar() {
+    final dayCount = _videos.where((v) => v.type == 'daily').length;
+    final warmupCount = _videos.where((v) => v.type == 'warmup').length;
+    final contentCount = _videos.where((v) => v.type == 'content').length;
+
+    final filters = [
+      ('all', 'All (${_videos.length})'),
+      ('daily', 'Days ($dayCount)'),
+      ('warmup', 'Warmups ($warmupCount)'),
+      ('content', 'Content ($contentCount)'),
+    ];
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+      child: Row(
+        children: filters.map((item) {
+          final key = item.$1;
+          final label = item.$2;
+          final selected = _selectedFilter == key;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text(label),
+              selected: selected,
+              onSelected: (_) => setState(() => _selectedFilter = key),
+              selectedColor: AppColors.primaryOlive,
+              backgroundColor: AppColors.cardSurface,
+              labelStyle: AppTypography.bodyStrong(
+                fontSize: 12.5,
+                color: selected ? AppColors.background : AppColors.primaryText,
+              ),
+              side: BorderSide(
+                color: selected ? AppColors.primaryOlive : AppColors.divider,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(999),
+              ),
+              showCheckmark: false,
             ),
-            if (_isLoading)
-              SliverFillRemaining(
-                child: Center(
-                  child: CircularProgressIndicator(
-                    color: AppColors.primaryOlive,
-                  ),
-                ),
-              )
-            else if (_videos.isEmpty)
-              SliverFillRemaining(child: _buildEmptyState())
-            else
-              SliverPadding(
-                padding: const EdgeInsets.all(18),
-                sliver: SliverGrid(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    mainAxisSpacing: 14,
-                    crossAxisSpacing: 14,
-                    childAspectRatio: 0.76,
-                  ),
-                  delegate: SliverChildBuilderDelegate(
-                    (context, index) => _VideoCard(
-                      video: _videos[index],
-                      onDelete: () => _deleteVideo(_videos[index]),
-                      onExport: () => _exportVideo(_videos[index]),
-                    ),
-                    childCount: _videos.length,
-                  ),
-                ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildFilteredEmptyState() {
+    final label = switch (_selectedFilter) {
+      'daily' => 'Day challenge',
+      'warmup' => 'Warmup',
+      'content' => 'Content Creator',
+      _ => '',
+    };
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: SageCard(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.filter_none_rounded,
+                size: 38,
+                color: AppColors.primaryOlive,
               ),
-          ],
+              const SizedBox(height: 12),
+              Text(
+                'No $label videos yet',
+                style: AppTypography.headingMedium(fontSize: 18),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Record a $label video and it will show up right here.',
+                textAlign: TextAlign.center,
+                style: AppTypography.body(),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -175,88 +293,121 @@ class _MyVideosScreenState extends State<MyVideosScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: AppColors.background,
-      shape: RoundedRectangleBorder(
+      shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.ios_share_rounded,
-                  color: AppColors.primaryOlive,
-                  size: 24,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Export ${video.displayName}',
-                        style: AppTypography.headingMedium(fontSize: 18),
-                      ),
-                      Text(
-                        _formatBytes(video.sizeBytes),
-                        style: AppTypography.body(fontSize: 12.5),
-                      ),
-                    ],
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.ios_share_rounded,
+                    color: AppColors.primaryOlive,
+                    size: 24,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          video.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.headingMedium(fontSize: 17),
+                        ),
+                        Text(
+                          '${video.categoryLabel} • ${_formatBytes(video.sizeBytes)}',
+                          style: AppTypography.body(fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              const Divider(),
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.navPill,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.photo_library_outlined,
+                    color: AppColors.secondaryGreen,
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            const Divider(),
-            ListTile(
-              leading: Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppColors.navPill,
-                  borderRadius: BorderRadius.circular(12),
+                title: Text('Save to Gallery', style: AppTypography.bodyStrong()),
+                subtitle: Text(
+                  'Export to your device Photos / Gallery app',
+                  style: AppTypography.body(fontSize: 12.5),
                 ),
-                child: Icon(
-                  Icons.photo_library_outlined,
-                  color: AppColors.secondaryGreen,
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: AppColors.secondaryText,
                 ),
+                onTap: () => _handleExportToGallery(ctx, video),
               ),
-              title: Text('Save to Gallery', style: AppTypography.bodyStrong()),
-              subtitle: Text(
-                'Export to camera roll / gallery',
-                style: AppTypography.body(fontSize: 12.5),
-              ),
-              trailing: Icon(
-                Icons.chevron_right_rounded,
-                color: AppColors.secondaryText,
-              ),
-              onTap: () => _handleExportToGallery(ctx, video),
-            ),
-            ListTile(
-              leading: Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppColors.olivePillFill,
-                  borderRadius: BorderRadius.circular(12),
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.olivePillFill,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.folder_outlined,
+                    color: AppColors.primaryOlive,
+                  ),
                 ),
-                child: Icon(
-                  Icons.share_outlined,
-                  color: AppColors.primaryOlive,
+                title: Text(
+                  'Export to External Storage / Files',
+                  style: AppTypography.bodyStrong(),
                 ),
+                subtitle: Text(
+                  'Save "${video.formattedBaseName}.mp4" to a folder or Drive',
+                  style: AppTypography.body(fontSize: 12.5),
+                ),
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: AppColors.secondaryText,
+                ),
+                onTap: () => _handleExportToFolder(ctx, video),
               ),
-              title: Text('Share', style: AppTypography.bodyStrong()),
-              subtitle: Text(
-                'Share via apps',
-                style: AppTypography.body(fontSize: 12.5),
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.olivePillFill,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.send_rounded,
+                    color: AppColors.primaryOlive,
+                  ),
+                ),
+                title: Text(
+                  'Send / Share to Anyone',
+                  style: AppTypography.bodyStrong(),
+                ),
+                subtitle: Text(
+                  'WhatsApp, Telegram, Email, AirDrop, or any app',
+                  style: AppTypography.body(fontSize: 12.5),
+                ),
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: AppColors.secondaryText,
+                ),
+                onTap: () => _handleShare(ctx, video),
               ),
-              trailing: Icon(
-                Icons.chevron_right_rounded,
-                color: AppColors.secondaryText,
-              ),
-              onTap: () => _handleShare(ctx, video),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -267,14 +418,44 @@ class _MyVideosScreenState extends State<MyVideosScreen> {
     VideoInfo video,
   ) async {
     Navigator.pop(ctx);
-    EasyLoading.show(status: 'Saving to Photos...');
-    final service = sl<VideoStorageService>();
-    final success = await service.exportToGallery(video.path);
+    EasyLoading.show(status: 'Saving to Gallery...');
+    final success = await _storageService.exportToGallery(
+      video.path,
+      exportBaseName: video.formattedBaseName,
+    );
     EasyLoading.dismiss();
-    if (success && mounted) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          success
+              ? 'Saved "${video.formattedBaseName}.mp4" to Gallery!'
+              : 'Could not save to Gallery. Check storage permission or use "Export to Files".',
+        ),
+        backgroundColor: success ? AppColors.secondaryGreen : AppColors.error,
+      ),
+    );
+  }
+
+  Future<void> _handleExportToFolder(
+    BuildContext ctx,
+    VideoInfo video,
+  ) async {
+    Navigator.pop(ctx);
+    EasyLoading.show(status: 'Preparing export...');
+    try {
+      await _storageService.exportToFolder(
+        video.path,
+        exportBaseName: video.formattedBaseName,
+      );
+      EasyLoading.dismiss();
+    } catch (_) {
+      EasyLoading.dismiss();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Video saved! Check your Photos app.'),
+          content: const Text('Could not export video file.'),
+          backgroundColor: AppColors.error,
         ),
       );
     }
@@ -283,8 +464,10 @@ class _MyVideosScreenState extends State<MyVideosScreen> {
   Future<void> _handleShare(BuildContext ctx, VideoInfo video) async {
     Navigator.pop(ctx);
     EasyLoading.show(status: 'Preparing to share...');
-    final service = sl<VideoStorageService>();
-    await service.shareVideo(video.path);
+    await _storageService.shareVideo(
+      video.path,
+      exportBaseName: video.formattedBaseName,
+    );
     EasyLoading.dismiss();
   }
 
@@ -305,6 +488,26 @@ class _VideoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isWarmup = video.type == 'warmup';
+    final isContent = video.type == 'content';
+    final badgeBg =
+        isWarmup
+            ? AppColors.navPill
+            : isContent
+            ? AppColors.cardSurface
+            : AppColors.olivePillFill;
+    final badgeBorder =
+        isWarmup
+            ? AppColors.secondaryGreen
+            : isContent
+            ? AppColors.divider
+            : AppColors.olivePillBorder;
+    final badgeText =
+        isWarmup
+            ? AppColors.secondaryGreen
+            : isContent
+            ? AppColors.primaryText
+            : AppColors.primaryOlive;
+
     return SageCard(
       padding: EdgeInsets.zero,
       onTap: () => _playVideo(context),
@@ -312,25 +515,22 @@ class _VideoCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 8, 8),
+            padding: const EdgeInsets.fromLTRB(12, 10, 6, 8),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                OlivePillBadge(
-                  label: isWarmup ? 'Warmup' : 'Day',
-                  backgroundColor:
-                      isWarmup ? AppColors.navPill : AppColors.olivePillFill,
-                  borderColor: isWarmup
-                      ? AppColors.secondaryGreen
-                      : AppColors.olivePillBorder,
-                  textColor: isWarmup
-                      ? AppColors.secondaryGreen
-                      : AppColors.primaryOlive,
+                Flexible(
+                  child: OlivePillBadge(
+                    label: video.categoryLabel,
+                    backgroundColor: badgeBg,
+                    borderColor: badgeBorder,
+                    textColor: badgeText,
+                  ),
                 ),
                 GestureDetector(
                   onTap: () => _showOptions(context),
                   child: Padding(
-                    padding: EdgeInsets.all(4),
+                    padding: const EdgeInsets.all(4),
                     child: Icon(
                       Icons.more_vert_rounded,
                       color: AppColors.secondaryText,
@@ -345,8 +545,8 @@ class _VideoCard extends StatelessWidget {
           Expanded(
             child: Center(
               child: Container(
-                width: 54,
-                height: 54,
+                width: 52,
+                height: 52,
                 decoration: BoxDecoration(
                   color: AppColors.olivePillFill,
                   shape: BoxShape.circle,
@@ -362,22 +562,24 @@ class _VideoCard extends StatelessWidget {
           ),
           Container(height: 1.2, color: AppColors.divider),
           Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   video.displayName,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: AppTypography.bodyStrong(fontSize: 14),
+                  style: AppTypography.bodyStrong(fontSize: 13),
                 ),
                 const SizedBox(height: 3),
                 Text(
                   '${_formatDate(video.createdAt)} • ${_formatSize(video.sizeBytes)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AppTypography.body(
                     color: AppColors.mutedText,
-                    fontSize: 11.5,
+                    fontSize: 11,
                   ),
                 ),
               ],
@@ -394,6 +596,7 @@ class _VideoCard extends StatelessWidget {
         builder: (_) => _VideoPlayerScreen(
           videoPath: video.path,
           title: video.displayName,
+          onExport: onExport,
         ),
       ),
     );
@@ -403,51 +606,56 @@ class _VideoCard extends StatelessWidget {
     showModalBottomSheet(
       context: context,
       backgroundColor: AppColors.background,
-      shape: RoundedRectangleBorder(
+      shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(
-                Icons.play_arrow_rounded,
-                color: AppColors.primaryOlive,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(
+                  Icons.play_arrow_rounded,
+                  color: AppColors.primaryOlive,
+                ),
+                title: Text('Play', style: AppTypography.bodyStrong()),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _playVideo(context);
+                },
               ),
-              title: Text('Play', style: AppTypography.bodyStrong()),
-              onTap: () {
-                Navigator.pop(ctx);
-                _playVideo(context);
-              },
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.share_outlined,
-                color: AppColors.secondaryGreen,
+              ListTile(
+                leading: Icon(
+                  Icons.ios_share_rounded,
+                  color: AppColors.secondaryGreen,
+                ),
+                title: Text(
+                  'Export / Send',
+                  style: AppTypography.bodyStrong(),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  onExport();
+                },
               ),
-              title: Text('Export', style: AppTypography.bodyStrong()),
-              onTap: () {
-                Navigator.pop(ctx);
-                onExport();
-              },
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.delete_outline_rounded,
-                color: AppColors.error,
+              ListTile(
+                leading: Icon(
+                  Icons.delete_outline_rounded,
+                  color: AppColors.error,
+                ),
+                title: Text(
+                  'Delete',
+                  style: AppTypography.bodyStrong(color: AppColors.error),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  onDelete();
+                },
               ),
-              title: Text(
-                'Delete',
-                style: AppTypography.bodyStrong(color: AppColors.error),
-              ),
-              onTap: () {
-                Navigator.pop(ctx);
-                onDelete();
-              },
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -460,8 +668,13 @@ class _VideoCard extends StatelessWidget {
 class _VideoPlayerScreen extends StatefulWidget {
   final String videoPath;
   final String title;
+  final VoidCallback? onExport;
 
-  const _VideoPlayerScreen({required this.videoPath, required this.title});
+  const _VideoPlayerScreen({
+    required this.videoPath,
+    required this.title,
+    this.onExport,
+  });
 
   @override
   State<_VideoPlayerScreen> createState() => _VideoPlayerScreenState();
@@ -518,7 +731,17 @@ class _VideoPlayerScreenState extends State<_VideoPlayerScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          if (widget.onExport != null)
+            IconButton(
+              tooltip: 'Export / Share',
+              icon: const Icon(Icons.ios_share_rounded),
+              onPressed: widget.onExport,
+            ),
+        ],
+      ),
       body: GestureDetector(
         onTap: _toggleControls,
         child: Column(
@@ -549,9 +772,12 @@ class _VideoPlayerScreenState extends State<_VideoPlayerScreen> {
               ),
             ),
             if (_showControls && _isInitialized && _controller != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
-                child: SageCard(
+              SafeArea(
+                top: false,
+                maintainBottomViewPadding: true,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+                  child: SageCard(
                   padding: const EdgeInsets.all(16),
                   child: ValueListenableBuilder<VideoPlayerValue>(
                     valueListenable: _controller!,
@@ -623,6 +849,7 @@ class _VideoPlayerScreenState extends State<_VideoPlayerScreen> {
                     },
                   ),
                 ),
+              ),
               ),
           ],
         ),

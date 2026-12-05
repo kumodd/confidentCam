@@ -1,9 +1,14 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_easyloading/flutter_easyloading.dart';
 import 'package:country_code_picker/country_code_picker.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' as sb;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/config/remote_config_service.dart';
@@ -37,13 +42,23 @@ class _LoginScreenState extends State<LoginScreen>
   final _emailController = TextEditingController();
   final _emailFormKey = GlobalKey<FormState>();
 
+  late final TapGestureRecognizer _termsTapRecognizer;
+  late final TapGestureRecognizer _privacyTapRecognizer;
+  StreamSubscription<sb.AuthState>? _oauthSubscription;
+
   bool get _enablePhoneAuth =>
       _remoteConfig?.enablePhoneAuth ?? AppConfig.enablePhoneAuth;
 
   bool get _enableEmailAuth =>
       _remoteConfig?.enableEmailAuth ?? AppConfig.enableEmailAuth;
 
+  bool get _enableGoogleAuth => _remoteConfig?.enableGoogleAuth ?? false;
+
   int get _otpLength => _remoteConfig?.otpLength ?? AppConfig.otpLength;
+
+  String get _appName => _remoteConfig?.appName ?? AppConfig.appName;
+
+  int get _totalDays => _remoteConfig?.totalDays ?? AppConfig.totalDays;
 
   @override
   void initState() {
@@ -51,9 +66,33 @@ class _LoginScreenState extends State<LoginScreen>
     if (sl.isRegistered<RemoteConfigService>()) {
       _remoteConfig = sl<RemoteConfigService>();
       _remoteConfig!.addListener(_onRemoteConfigChanged);
+      // Always pull latest auth activation flags when entering LoginScreen.
+      _remoteConfig!.refresh(force: true);
+    }
+    if (sl.isRegistered<sb.SupabaseClient>()) {
+      _oauthSubscription = sl<sb.SupabaseClient>().auth.onAuthStateChange
+          .listen((data) {
+            if (!mounted) return;
+            if (data.event == sb.AuthChangeEvent.signedIn &&
+                (ModalRoute.of(context)?.isCurrent ?? false)) {
+              context.read<AuthBloc>().add(const SessionCheckRequested());
+            }
+          });
     }
     _tabCount = _getEnabledTabCount();
     _tabController = TabController(length: _tabCount, vsync: this);
+    _termsTapRecognizer =
+        TapGestureRecognizer()
+          ..onTap =
+              () => _openExternalUrl(
+                'https://confidentcreator.app/terms-of-service.html',
+              );
+    _privacyTapRecognizer =
+        TapGestureRecognizer()
+          ..onTap =
+              () => _openExternalUrl(
+                'https://confidentcreator.app/privacy-policy.html',
+              );
   }
 
   void _onRemoteConfigChanged() {
@@ -71,9 +110,12 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   void dispose() {
     _remoteConfig?.removeListener(_onRemoteConfigChanged);
+    _oauthSubscription?.cancel();
     _tabController.dispose();
     _phoneController.dispose();
     _emailController.dispose();
+    _termsTapRecognizer.dispose();
+    _privacyTapRecognizer.dispose();
     super.dispose();
   }
 
@@ -83,6 +125,8 @@ class _LoginScreenState extends State<LoginScreen>
     if (_enableEmailAuth) count++;
     return count > 0 ? count : 1;
   }
+
+  bool get _hasPrimaryTabAuth => _enablePhoneAuth || _enableEmailAuth;
 
   List<Widget> _buildTabs() {
     final tabs = <Widget>[];
@@ -161,7 +205,7 @@ class _LoginScreenState extends State<LoginScreen>
 
                 // Status banner card
                 SageStatusCard(
-                  title: '30-Day Camera Confidence',
+                  title: '$_totalDays-Day Camera Confidence',
                   subtitle:
                       'Daily guided warmups, AI teleprompter scripts, and structured practice',
                   actionLabel: 'Ready',
@@ -199,11 +243,17 @@ class _LoginScreenState extends State<LoginScreen>
                         color: AppColors.divider,
                       ),
                       const SizedBox(height: 18),
-                      if (_getEnabledTabCount() > 1) ...[
-                        _buildTabBar(),
-                        const SizedBox(height: 20),
+                      if (_hasPrimaryTabAuth) ...[
+                        if (_getEnabledTabCount() > 1) ...[
+                          _buildTabBar(),
+                          const SizedBox(height: 20),
+                        ],
+                        _buildAuthContent(),
                       ],
-                      _buildAuthContent(),
+                      if (_enableGoogleAuth) ...[
+                        if (_hasPrimaryTabAuth) _buildOrDivider(),
+                        _buildGoogleSignInButton(),
+                      ],
                     ],
                   ),
                 ),
@@ -226,12 +276,17 @@ class _LoginScreenState extends State<LoginScreen>
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'ConfidentCam',
-              style: AppTypography.headingLarge(fontSize: 24),
+            Flexible(
+              child: Text(
+                _appName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTypography.headingLarge(fontSize: 24),
+              ),
             ),
+            const SizedBox(width: 8),
             OlivePillBadge(
-              label: '30-Day Program',
+              label: '$_totalDays-Day Program',
               icon: Icons.videocam_outlined,
             ),
           ],
@@ -239,13 +294,83 @@ class _LoginScreenState extends State<LoginScreen>
         const SizedBox(height: 24),
         OliveArcGauge(
           progress: 1.0,
-          primaryValue: '30',
+          primaryValue: '$_totalDays',
           primaryUnit: 'd',
           statusLabel: 'CAMERA CONFIDENCE',
           pillText: 'Daily Practice',
           size: 224,
         ).animate().fadeIn(duration: 450.ms),
       ],
+    );
+  }
+
+  Widget _buildOrDivider() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Row(
+        children: [
+          Expanded(child: Container(height: 1.1, color: AppColors.divider)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              'OR',
+              style: AppTypography.uppercaseLabel(
+                fontSize: 11,
+                color: AppColors.mutedText,
+              ),
+            ),
+          ),
+          Expanded(child: Container(height: 1.1, color: AppColors.divider)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGoogleSignInButton() {
+    return OutlinedButton(
+      onPressed: () {
+        context.read<AuthBloc>().add(const GoogleSignInRequested());
+      },
+      style: OutlinedButton.styleFrom(
+        backgroundColor: AppColors.background,
+        foregroundColor: AppColors.primaryText,
+        padding: const EdgeInsets.symmetric(vertical: 15),
+        side: BorderSide(color: AppColors.divider, width: 1.4),
+        shape: RoundedRectangleBorder(borderRadius: AppRadii.buttonBorder),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              color: AppColors.olivePillFill,
+              shape: BoxShape.circle,
+              border: Border.all(color: AppColors.olivePillBorder),
+            ),
+            child: Center(
+              child: Text(
+                'G',
+                style: GoogleFonts.manrope(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.primaryOlive,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            'Continue with Google',
+            style: GoogleFonts.manrope(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: AppColors.primaryText,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -523,12 +648,47 @@ class _LoginScreenState extends State<LoginScreen>
     );
   }
 
+  Future<void> _openExternalUrl(String url) async {
+    final uri = Uri.parse(url);
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Could not open link'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+    }
+  }
+
   Widget _buildTerms() {
-    return Text(
-      'By continuing, you agree to our Terms of Service and Privacy Policy',
-      style: AppTypography.body(
-        fontSize: 12.5,
-        color: AppColors.mutedText,
+    final baseStyle = AppTypography.body(
+      fontSize: 12.5,
+      color: AppColors.mutedText,
+    );
+    final linkStyle = AppTypography.bodyStrong(
+      fontSize: 12.5,
+      color: AppColors.secondaryGreen,
+    ).copyWith(decoration: TextDecoration.underline);
+
+    return Text.rich(
+      TextSpan(
+        style: baseStyle,
+        children: [
+          const TextSpan(text: 'By continuing, you agree to our '),
+          TextSpan(
+            text: 'Terms of Service',
+            style: linkStyle,
+            recognizer: _termsTapRecognizer,
+          ),
+          const TextSpan(text: ' and '),
+          TextSpan(
+            text: 'Privacy Policy',
+            style: linkStyle,
+            recognizer: _privacyTapRecognizer,
+          ),
+        ],
       ),
       textAlign: TextAlign.center,
     );

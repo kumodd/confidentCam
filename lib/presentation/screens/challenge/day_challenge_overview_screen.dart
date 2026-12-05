@@ -1,12 +1,23 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../core/config/app_config.dart';
+import '../../../core/config/remote_config_service.dart';
+import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../domain/repositories/progress_repository.dart';
+import '../../../services/video_storage_service.dart';
 import '../../bloc/daily_challenge/daily_challenge_bloc.dart';
 import '../../bloc/daily_challenge/daily_challenge_event.dart';
 import '../../bloc/daily_challenge/daily_challenge_state.dart';
+import '../../bloc/progress/progress_bloc.dart';
+import '../../bloc/warmup/warmup_bloc.dart';
+import '../../bloc/warmup/warmup_event.dart';
+import '../../widgets/camera/video_preview_review_screen.dart';
+import '../progress/dashboard_screen.dart';
 import '../warmup/warmup_recording_screen.dart';
-import 'day_review_screen.dart';
 
 /// Day challenge overview screen - shows script and tips before recording.
 class DayChallengeOverviewScreen extends StatefulWidget {
@@ -26,6 +37,7 @@ class DayChallengeOverviewScreen extends StatefulWidget {
 
 class _DayChallengeOverviewScreenState
     extends State<DayChallengeOverviewScreen> {
+  bool _isSaving = false;
   @override
   void initState() {
     super.initState();
@@ -50,30 +62,59 @@ class _DayChallengeOverviewScreenState
         ),
       ),
       body: SafeArea(
-        child: BlocBuilder<DailyChallengeBloc, DailyChallengeState>(
-          builder: (context, state) {
-            if (state is DayChallengeLoading) {
-              return Center(
-                child: CircularProgressIndicator(
-                  color: AppColors.primaryOlive,
+        child: Stack(
+          children: [
+            BlocBuilder<DailyChallengeBloc, DailyChallengeState>(
+              builder: (context, state) {
+                if (state is DayChallengeLoading) {
+                  return Center(
+                    child: CircularProgressIndicator(
+                      color: AppColors.primaryOlive,
+                    ),
+                  );
+                }
+
+                if (state is DayChallengeReady) {
+                  return _buildContent(state);
+                }
+
+                if (state is DayChallengeError) {
+                  return _buildError(state.message);
+                }
+
+                return Center(
+                  child: CircularProgressIndicator(
+                    color: AppColors.primaryOlive,
+                  ),
+                );
+              },
+            ),
+            if (_isSaving)
+              Container(
+                color: Colors.black.withValues(alpha: 0.45),
+                child: Center(
+                  child: SageCard(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 26,
+                      vertical: 22,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(
+                          color: AppColors.primaryOlive,
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          'Saving Day ${widget.dayNumber} video...',
+                          style: AppTypography.bodyStrong(),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              );
-            }
-
-            if (state is DayChallengeReady) {
-              return _buildContent(state);
-            }
-
-            if (state is DayChallengeError) {
-              return _buildError(state.message);
-            }
-
-            return Center(
-              child: CircularProgressIndicator(
-                color: AppColors.primaryOlive,
               ),
-            );
-          },
+          ],
         ),
       ),
     );
@@ -104,7 +145,10 @@ class _DayChallengeOverviewScreenState
                   ],
                 ),
               ),
-              OlivePillBadge(label: 'Day ${widget.dayNumber}/30'),
+              OlivePillBadge(
+                label:
+                    'Day ${widget.dayNumber}/${sl.isRegistered<RemoteConfigService>() ? sl<RemoteConfigService>().totalDays : AppConfig.totalDays}',
+              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -128,13 +172,13 @@ class _DayChallengeOverviewScreenState
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => _previewExistingTakes(state),
+                onPressed: _openVideosTab,
                 icon: Icon(
-                  Icons.play_circle_outline_rounded,
+                  Icons.video_library_outlined,
                   color: AppColors.secondaryGreen,
                 ),
                 label: Text(
-                  'Preview ${state.takes.length} Take${state.takes.length > 1 ? 's' : ''}',
+                  'View ${state.takes.length} Saved Take${state.takes.length > 1 ? 's' : ''} in Videos',
                 ),
               ),
             ),
@@ -328,13 +372,11 @@ class _DayChallengeOverviewScreenState
   }
 
   void _startRecording(DayChallengeReady state) {
-    // Simplified recording workflow: launch camera immediately without a
-    // redundant re-record confirmation dialog (previous takes stay preserved).
     _navigateToRecording(state);
   }
 
-  void _navigateToRecording(DayChallengeReady state) {
-    Navigator.push(
+  Future<void> _navigateToRecording(DayChallengeReady state) async {
+    final videoPath = await Navigator.push<String>(
       context,
       MaterialPageRoute(
         builder: (_) => BlocProvider.value(
@@ -346,40 +388,151 @@ class _DayChallengeOverviewScreenState
           ),
         ),
       ),
-    ).then((videoPath) {
-      if (videoPath != null && videoPath is String && mounted) {
-        context.read<DailyChallengeBloc>().add(RecordingStopped(videoPath));
+    );
 
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => BlocProvider.value(
-              value: context.read<DailyChallengeBloc>(),
-              child: DayReviewScreen(
-                dayNumber: widget.dayNumber,
-                userId: widget.userId,
-              ),
-            ),
-          ),
-        );
-      }
-    });
-  }
+    if (videoPath == null || !mounted) return;
 
-  void _previewExistingTakes(DayChallengeReady state) {
-    context.read<DailyChallengeBloc>().add(PreviewTakesRequested());
-    Navigator.push(
+    // Show clean preview with Retake or Save (no forced reflection survey)
+    final action = await Navigator.push<PostRecordReviewAction>(
       context,
       MaterialPageRoute(
-        builder: (_) => BlocProvider.value(
-          value: context.read<DailyChallengeBloc>(),
-          child: DayReviewScreen(
-            dayNumber: widget.dayNumber,
-            userId: widget.userId,
-          ),
+        builder: (_) => VideoPreviewReviewScreen(
+          videoPath: videoPath,
+          title: 'Day ${widget.dayNumber} • Preview',
+          saveLabel: 'Save Video',
         ),
       ),
     );
+
+    if (!mounted) return;
+
+    if (action == PostRecordReviewAction.retake) {
+      await _deleteTempFile(videoPath);
+      if (mounted) {
+        await _navigateToRecording(state);
+      }
+      return;
+    }
+
+    if (action == PostRecordReviewAction.save) {
+      await _saveDailyTakeAndComplete(videoPath, state);
+      return;
+    }
+
+    // Cancelled / dismissed preview
+    await _deleteTempFile(videoPath);
+  }
+
+  Future<void> _deleteTempFile(String path) async {
+    try {
+      final f = File(path);
+      if (await f.exists()) {
+        await f.delete();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveDailyTakeAndComplete(
+    String tempVideoPath,
+    DayChallengeReady state,
+  ) async {
+    setState(() => _isSaving = true);
+    try {
+      final storage = sl<VideoStorageService>();
+      final savedPath = await storage.saveVideo(
+        tempPath: tempVideoPath,
+        type: 'daily',
+        dayOrWarmupIndex: widget.dayNumber,
+        takeNumber: state.takes.length + 1,
+      );
+
+      if (tempVideoPath != savedPath) {
+        await _deleteTempFile(tempVideoPath);
+      }
+
+      final filename = savedPath.split('/').last;
+      final progressRepo = sl<ProgressRepository>();
+      await progressRepo.completeDay(
+        userId: widget.userId,
+        dayNumber: widget.dayNumber,
+        videoPath: savedPath,
+        durationSeconds: 0,
+        checklistResponses: const [],
+      );
+
+      if (!mounted) return;
+      context.read<ProgressBloc>().add(ProgressLoaded(widget.userId));
+      context.read<WarmupBloc>().add(WarmupStatusLoaded(widget.userId));
+      context.read<DailyChallengeBloc>().add(
+        DayLoaded(userId: widget.userId, dayNumber: widget.dayNumber),
+      );
+
+      setState(() => _isSaving = false);
+      await _showSavedDialog(filename);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not save video: $e'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showSavedDialog(String filename) async {
+    final cleanName = filename.replaceAll('.mp4', '');
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              Icons.check_circle_rounded,
+              color: AppColors.secondaryGreen,
+              size: 26,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Day ${widget.dayNumber} Saved!',
+                style: AppTypography.headingMedium(fontSize: 19),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Saved as "$cleanName".\n\nYou can watch, export, or share it anytime from the Videos tab.',
+          style: AppTypography.body(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              if (mounted) {
+                Navigator.of(context).pop(true);
+              }
+            },
+            child: const Text('Done'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _openVideosTab();
+            },
+            icon: const Icon(Icons.video_library_rounded, size: 18),
+            label: const Text('View in Videos'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openVideosTab() {
+    DashboardScreen.requestTabSwitch(2);
+    Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
   void _showFullScript(String script) {

@@ -147,6 +147,18 @@ class RecordingAudioService {
     }
   }
 
+  /// Keeps the device screen awake (preventing dimming or auto-lock) while
+  /// recording or framing a take.
+  Future<void> setKeepScreenOn(bool enabled) async {
+    try {
+      await _channel.invokeMethod('setKeepScreenOn', {'enabled': enabled});
+    } on MissingPluginException {
+      // Non-Android / unit tests
+    } catch (e) {
+      logger.w('setKeepScreenOn($enabled) warning: $e');
+    }
+  }
+
   /// Opens Android's Do-Not-Disturb access settings screen so users who want
   /// system-wide DND silence during recording can grant it in one tap.
   Future<bool> openDndPolicySettings() async {

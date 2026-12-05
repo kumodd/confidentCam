@@ -1,5 +1,6 @@
 package com.confidentcam.confident_cam
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -9,6 +10,7 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
     private var recordingAudioManager: RecordingAudioManager? = null
     private var voiceSyncManager: NativeVoiceSyncManager? = null
+    private var playInAppUpdateManager: PlayInAppUpdateManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -23,7 +25,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val audioMgr = RecordingAudioManager(
-            context = applicationContext,
+            activity = this,
             messenger = flutterEngine.dartExecutor.binaryMessenger,
         )
         recordingAudioManager = audioMgr
@@ -32,9 +34,23 @@ class MainActivity : FlutterActivity() {
             messenger = flutterEngine.dartExecutor.binaryMessenger,
             preferredDeviceProvider = { audioMgr.getPreferredInputDevice() },
         )
+        playInAppUpdateManager = PlayInAppUpdateManager(
+            activity = this,
+            messenger = flutterEngine.dartExecutor.binaryMessenger,
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (playInAppUpdateManager?.onActivityResult(requestCode, resultCode, data) == true) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {
+        playInAppUpdateManager?.dispose()
+        playInAppUpdateManager = null
         voiceSyncManager?.dispose()
         voiceSyncManager = null
         recordingAudioManager?.dispose()

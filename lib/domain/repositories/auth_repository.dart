@@ -51,6 +51,9 @@ abstract class AuthRepository {
     String password,
   );
 
+  /// Sign in with Google OAuth.
+  Future<Either<Failure, void>> signInWithGoogle();
+
   /// Get current user ID if logged in.
   String? get currentUserId;
 }

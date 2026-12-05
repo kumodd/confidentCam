@@ -1,5 +1,6 @@
 package com.confidentcam.confident_cam
 
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -28,11 +30,15 @@ import io.flutter.plugin.common.MethodChannel
  *    - Saving & muting notification/ring/system/DTMF/media streams
  *    - Optional Do-Not-Disturb (`INTERRUPTION_FILTER_NONE`) when policy access
  *      is granted, always cleanly restored on stop/dispose.
+ * 4. Keeping the display awake (`FLAG_KEEP_SCREEN_ON`) while recording so the
+ *    screen never dims or locks mid-take.
  */
 class RecordingAudioManager(
-    private val context: Context,
+    private val activity: Activity,
     messenger: BinaryMessenger,
 ) : MethodChannel.MethodCallHandler {
+
+    private val context: Context = activity.applicationContext
 
     companion object {
         const val CHANNEL_NAME = "com.confidentcam.confident_cam/recording_audio"
@@ -111,6 +117,11 @@ class RecordingAudioManager(
             }
             "endRecordingAudioGuard" -> {
                 endRecordingAudioGuard()
+                result.success(true)
+            }
+            "setKeepScreenOn" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                setKeepScreenOn(enabled)
                 result.success(true)
             }
             "hasDndPolicyAccess" -> {
@@ -439,7 +450,22 @@ class RecordingAudioManager(
         }
     }
 
+    private fun setKeepScreenOn(enabled: Boolean) {
+        mainHandler.post {
+            try {
+                if (enabled) {
+                    activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "setKeepScreenOn($enabled) warning: ${e.message}")
+            }
+        }
+    }
+
     fun dispose() {
+        setKeepScreenOn(false)
         endRecordingAudioGuard()
         clearExternalMicRouting()
         try {

@@ -49,6 +49,7 @@ import '../../services/video_storage_service.dart';
 import '../../services/voice_teleprompter_service.dart';
 import '../../services/recording_audio_service.dart';
 import '../../services/notification_service.dart';
+import '../../services/in_app_update_service.dart';
 
 final sl = GetIt.instance;
 
@@ -266,6 +267,7 @@ void _initServices() {
   );
   sl.registerLazySingleton<OpenAiService>(() => OpenAiService(client: sl()));
   sl.registerLazySingleton<NotificationService>(() => NotificationService());
+  sl.registerLazySingleton<InAppUpdateService>(() => InAppUpdateService());
 }
 
 void _initBlocs() {

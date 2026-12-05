@@ -64,8 +64,7 @@ class SupabaseProgressDataSourceImpl implements SupabaseProgressDataSource {
       logger.i('Updating progress for user $userId');
       final response = await client
           .from(AppConstants.userProgressTable)
-          .update(data)
-          .eq('user_id', userId)
+          .upsert({'user_id': userId, ...data}, onConflict: 'user_id')
           .select()
           .single();
 
@@ -85,20 +84,46 @@ class SupabaseProgressDataSourceImpl implements SupabaseProgressDataSource {
     Map<String, dynamic> data,
   ) async {
     try {
-      // Add ID if not present
       if (!data.containsKey('id')) {
         data['id'] = _uuid.v4();
       }
 
-      logger.i('Creating completion for day ${data['day_number']}');
-      final response = await client
-          .from(AppConstants.dailyCompletionsTable)
-          .insert(data)
-          .select()
-          .single();
-
-      logger.i('Completion created successfully');
-      return response;
+      logger.i('Saving completion for day ${data['day_number']}');
+      try {
+        final response = await client
+            .from(AppConstants.dailyCompletionsTable)
+            .upsert(data, onConflict: 'user_id,day_number')
+            .select()
+            .single();
+        logger.i('Completion upserted successfully');
+        return response;
+      } catch (_) {
+        // Fallback if table does not have a composite unique constraint
+        final existing = await getCompletionForDay(
+          data['user_id'] as String,
+          data['day_number'] as int,
+        );
+        if (existing != null && existing['id'] != null) {
+          final updated = await client
+              .from(AppConstants.dailyCompletionsTable)
+              .update({
+                'video_filename': data['video_filename'],
+                'duration_seconds': data['duration_seconds'],
+                'checklist_responses': data['checklist_responses'],
+                'completed_at': data['completed_at'],
+              })
+              .eq('id', existing['id'])
+              .select()
+              .single();
+          return updated;
+        }
+        final inserted = await client
+            .from(AppConstants.dailyCompletionsTable)
+            .insert(data)
+            .select()
+            .single();
+        return inserted;
+      }
     } catch (e) {
       logger.e('Error creating completion', e);
       throw ServerException(

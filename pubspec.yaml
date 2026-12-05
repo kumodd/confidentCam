@@ -1,7 +1,7 @@
 name: confident_cam
 description: "A 30-day AI-guided video challenge app to overcome camera anxiety."
 publish_to: 'none'
-version: 1.2.3+42
+version: 1.2.5+44
 
 environment:
   sdk: ^3.7.0-0
@@ -37,8 +37,6 @@ dependencies:
   flutter_easyloading: ^3.0.5
   country_code_picker: ^3.0.0
   pinput: ^3.0.1
-  lottie: ^2.7.0
-  shimmer: ^3.0.0
   google_fonts: ^6.1.0
   flutter_animate: ^4.3.0
   

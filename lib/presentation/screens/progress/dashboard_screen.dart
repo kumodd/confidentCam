@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../../core/config/app_config.dart';
 import '../../../core/config/remote_config_service.dart';
 import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
@@ -10,7 +11,6 @@ import '../../../domain/entities/user_progress.dart';
 import '../../bloc/progress/progress_bloc.dart';
 import '../../bloc/warmup/warmup_bloc.dart';
 import '../../bloc/warmup/warmup_event.dart';
-import '../../bloc/warmup/warmup_state.dart';
 import '../../widgets/dashboard/guide_section.dart';
 import '../warmup/warmup_overview_screen.dart';
 import '../challenge/day_list_screen.dart';
@@ -24,6 +24,16 @@ import '../beginner_challenge/widgets/beginner_challenge_card.dart';
 class DashboardScreen extends StatefulWidget {
   final User user;
   final bool isNewUser;
+
+  /// Lightweight tab-switch bus so nested flows (e.g., after saving a video)
+  /// can pop back to the dashboard and land directly on the Videos or Days tab.
+  static final ValueNotifier<int?> tabSwitchNotifier = ValueNotifier<int?>(
+    null,
+  );
+
+  static void requestTabSwitch(int index) {
+    tabSwitchNotifier.value = index;
+  }
 
   const DashboardScreen({
     super.key,
@@ -41,16 +51,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    DashboardScreen.tabSwitchNotifier.addListener(_handleTabSwitchRequest);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<ProgressBloc>().add(ProgressLoaded(widget.user.id));
-      context.read<WarmupBloc>().add(WarmupStatusLoaded(widget.user.id));
+      _refreshProgressAndWarmups();
     });
   }
 
-  void _onChallengeStarted() {
+  @override
+  void dispose() {
+    DashboardScreen.tabSwitchNotifier.removeListener(_handleTabSwitchRequest);
+    super.dispose();
+  }
+
+  void _handleTabSwitchRequest() {
+    final target = DashboardScreen.tabSwitchNotifier.value;
+    if (target == null) return;
+    DashboardScreen.tabSwitchNotifier.value = null;
+    if (!mounted) return;
+    _selectTab(target.clamp(0, 3));
+  }
+
+  void _refreshProgressAndWarmups() {
+    if (!mounted) return;
     context.read<ProgressBloc>().add(ProgressLoaded(widget.user.id));
     context.read<WarmupBloc>().add(WarmupStatusLoaded(widget.user.id));
+  }
+
+  void _selectTab(int index) {
+    setState(() => _currentIndex = index);
+    if (index == 0 || index == 1) {
+      _refreshProgressAndWarmups();
+    }
+  }
+
+  void _onChallengeStarted() {
+    _refreshProgressAndWarmups();
   }
 
   @override
@@ -60,7 +96,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       body: _buildBody(),
       bottomNavigationBar: SageBottomNavBar(
         currentIndex: _currentIndex,
-        onTap: (index) => setState(() => _currentIndex = index),
+        onTap: _selectTab,
         items: [
           SageNavItem(
             icon: Icons.dashboard_outlined,
@@ -99,6 +135,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  RemoteConfigService? get _remoteConfig =>
+      sl.isRegistered<RemoteConfigService>() ? sl<RemoteConfigService>() : null;
+
+  String get _appName => _remoteConfig?.appName ?? AppConfig.appName;
+  int get _totalDays => _remoteConfig?.totalDays ?? AppConfig.totalDays;
+  int get _totalWarmups => _remoteConfig?.totalWarmups ?? AppConfig.totalWarmups;
+
   Widget _buildHomeTab() {
     return SafeArea(
       child: CustomScrollView(
@@ -114,7 +157,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'ConfidentCam',
+                          _appName,
                           style: AppTypography.headingLarge(fontSize: 25),
                         ),
                         const SizedBox(height: 2),
@@ -130,7 +173,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                   IconButton(
                     tooltip: '30-Day Schedule',
-                    onPressed: () => setState(() => _currentIndex = 1),
+                    onPressed: () => _selectTab(1),
                     icon: Icon(
                       Icons.diamond_outlined,
                       color: AppColors.secondaryGreen,
@@ -138,7 +181,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                   ),
                   GestureDetector(
-                    onTap: () => setState(() => _currentIndex = 3),
+                    onTap: () => _selectTab(3),
                     child: Container(
                       width: 38,
                       height: 38,
@@ -222,12 +265,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildHeroArcSection(UserProgress progress) {
-    final completedCount = progress.currentDay.clamp(0, 30);
-    final activeDay = (completedCount + 1).clamp(1, 30);
+    final totalDays = _totalDays;
+    final completedCount = progress.currentDay.clamp(0, totalDays);
+    final activeDay = (completedCount + 1).clamp(1, totalDays);
     final ratio = completedCount > 0
-        ? (completedCount / 30.0).clamp(0.15, 1.0)
+        ? (completedCount / totalDays).clamp(0.15, 1.0)
         : 0.92;
-    final percentage = ((completedCount / 30.0) * 100).round();
+    final percentage = ((completedCount / totalDays) * 100).round();
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -235,12 +279,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         child: OliveArcGauge(
           progress: ratio,
           primaryValue: completedCount > 0 ? '$percentage' : 'Day $activeDay',
-          primaryUnit: completedCount > 0 ? '%' : '/30',
-          statusLabel: completedCount >= 30
+          primaryUnit: completedCount > 0 ? '%' : '/$totalDays',
+          statusLabel: completedCount >= totalDays
               ? 'CHALLENGE COMPLETE'
-              : '30-DAY CHALLENGE',
+              : '$totalDays-DAY CHALLENGE',
           pillText: '${progress.streak}d Streak • Best ${progress.longestStreak}d',
-          onTap: () => setState(() => _currentIndex = 1),
+          onTap: () => _selectTab(1),
           size: 282,
         ),
       ),
@@ -257,7 +301,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           return SageStatusCard(
             title: 'Journey Ready to Start',
             subtitle:
-                'Personalize your 30-day teleprompter scripts, warmups, and daily camera practice',
+                'Personalize your $_totalDays-day teleprompter scripts, warmups, and daily camera practice',
             actionLabel: 'Start',
             onActionTap: () {
               BeginnerChallengeCard.launchFlow(
@@ -270,17 +314,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
           );
         }
 
-        return BlocBuilder<WarmupBloc, WarmupState>(
-          builder: (context, warmupState) {
-            if (warmupState is WarmupOverview &&
-                !warmupState.allWarmupsComplete) {
-              return SageStatusCard(
-                title: 'Complete Warmups',
-                subtitle:
-                    '${warmupState.warmupsCompleted}/3 warmups done • Powers camera presence and vocal clarity',
-                actionLabel: 'Continue',
-                onActionTap: () {
-                  Navigator.of(context).push(
+        final progress = progressState.progress;
+
+        if (!progress.allWarmupsComplete) {
+          return SageStatusCard(
+            title: 'Complete Warmups',
+            subtitle:
+                '${progress.warmupsCompleted}/$_totalWarmups warmups done • Powers camera presence and vocal clarity',
+            actionLabel: 'Continue',
+            onActionTap: () {
+              Navigator.of(context)
+                  .push(
                     MaterialPageRoute(
                       builder: (_) => BlocProvider.value(
                         value: context.read<WarmupBloc>(),
@@ -289,45 +333,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                       ),
                     ),
-                  );
-                },
-              );
-            }
+                  )
+                  .then((_) => _refreshProgressAndWarmups());
+            },
+          );
+        }
 
-            final progress = progressState.progress;
-            final currentDay = progress.currentDay;
-            final nextDay = (currentDay + 1).clamp(1, 30);
-            final canRecord = progress.canRecordNextDay;
-            final isComplete = progress.isChallengeComplete;
+        final currentDay = progress.currentDay;
+        final nextDay = (currentDay + 1).clamp(1, _totalDays);
+        final canRecord = progress.canRecordNextDay;
+        final isComplete =
+            progress.isChallengeComplete || currentDay >= _totalDays;
 
-            if (isComplete) {
-              return SageStatusCard(
-                title: 'Challenge Complete!',
-                subtitle:
-                    'You finished all 30 days of camera confidence practice',
-                actionLabel: 'Review',
-                onActionTap: () => setState(() => _currentIndex = 1),
-              );
-            }
+        if (isComplete) {
+          return SageStatusCard(
+            title: 'Challenge Complete!',
+            subtitle:
+                'You finished all $_totalDays days of camera confidence practice',
+            actionLabel: 'Review',
+            onActionTap: () => _selectTab(1),
+          );
+        }
 
-            if (!canRecord && currentDay > 0) {
-              return SageStatusCard(
-                title: 'Day $currentDay Complete',
-                subtitle:
-                    'Day $nextDay unlocks tomorrow • Consistency builds lasting confidence',
-                actionLabel: 'Details',
-                onActionTap: _showComeBackTomorrowDialog,
-              );
-            }
+        if (!canRecord && currentDay > 0) {
+          return SageStatusCard(
+            title: 'Day $currentDay Complete',
+            subtitle:
+                'Day $nextDay unlocks tomorrow • Consistency builds lasting confidence',
+            actionLabel: 'Details',
+            onActionTap: _showComeBackTomorrowDialog,
+          );
+        }
 
-            return SageStatusCard(
-              title: "Today's Challenge • Day $nextDay",
-              subtitle:
-                  'Powers daily speaking confidence, teleprompter flow, and self-review',
-              actionLabel: 'Record',
-              onActionTap: () => _navigateToDailyChallenge(nextDay),
-            );
-          },
+        return SageStatusCard(
+          title: "Today's Challenge • Day $nextDay",
+          subtitle:
+              'Powers daily speaking confidence, teleprompter flow, and self-review',
+          actionLabel: 'Record',
+          onActionTap: () => _navigateToDailyChallenge(nextDay),
         );
       },
     );
@@ -384,8 +427,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     icon: Icons.calendar_today_outlined,
                     iconColor: AppColors.secondaryGreen,
                     label: 'SCHEDULE',
-                    value: 'Day ${currentDay.clamp(0, 30)}/30',
-                    onTap: () => setState(() => _currentIndex = 1),
+                    value: 'Day ${currentDay.clamp(0, _totalDays)}/$_totalDays',
+                    onTap: () => _selectTab(1),
                   ),
                 ),
                 const SizedBox(width: 14),
@@ -501,16 +544,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           dayNumber: dayNumber,
         ),
       ),
-    );
-  }
-}
-
-extension on WarmupOverview {
-  int get warmupsCompleted {
-    int count = 0;
-    if (warmup0Done) count++;
-    if (warmup1Done) count++;
-    if (warmup2Done) count++;
-    return count;
+    ).then((_) => _refreshProgressAndWarmups());
   }
 }

@@ -32,7 +32,22 @@ class ProgressRepositoryImpl implements ProgressRepository {
         try {
           final data = await remoteDataSource.getProgress(userId);
           if (data != null) {
-            final progress = UserProgressModel.fromJson(data);
+            List<DailyCompletion> completions = const [];
+            try {
+              final rawCompletions = await remoteDataSource.getCompletions(
+                userId,
+              );
+              completions =
+                  rawCompletions
+                      .map((json) => DailyCompletionModel.fromJson(json))
+                      .toList();
+            } catch (e) {
+              logger.w('Completions fetch notice (non-fatal): $e');
+            }
+            final progress = UserProgressModel.fromJson(
+              data,
+              completedDays: completions,
+            );
             // Cache locally
             await localDataSource.cacheProgress(data);
             return Right(progress);
@@ -164,11 +179,21 @@ class ProgressRepositoryImpl implements ProgressRepository {
                 ? newStreak
                 : currentProgress.longestStreak;
 
-        final updateData = {
-          'current_day': dayNumber,
+        final nextCurrentDay =
+            dayNumber > currentProgress.currentDay
+                ? dayNumber
+                : currentProgress.currentDay;
+
+        final updateData = <String, dynamic>{
+          'current_day': nextCurrentDay,
+          'total_days_completed': nextCurrentDay,
           'streak_count': newStreak,
           'longest_streak': longestStreak,
           'last_completion_date': today.toIso8601String().split('T')[0],
+          // Keep warmups marked complete whenever any challenge day is completed
+          'warmup_0_done': true,
+          'warmup_1_done': true,
+          'warmup_2_done': true,
         };
 
         // Add challenge completed if day 30

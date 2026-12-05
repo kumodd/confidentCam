@@ -42,6 +42,7 @@ class UnifiedRecordingView extends StatefulWidget {
   final bool showCoachTips;
   final bool showQualitySelector;
   final int maxDurationSeconds;
+  final int minDurationSeconds;
   final int? progressTargetSeconds;
   final VoidCallback? onClose;
   final VoidCallback? onRecordingStarted;
@@ -59,6 +60,7 @@ class UnifiedRecordingView extends StatefulWidget {
     this.showCoachTips = false,
     this.showQualitySelector = true,
     this.maxDurationSeconds = 300,
+    this.minDurationSeconds = 0,
     this.progressTargetSeconds,
     this.onClose,
     this.onRecordingStarted,
@@ -82,7 +84,7 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
   bool _showingCountdown = false;
   Timer? _countdownTimer;
   Timer? _recordingTimer;
-  int _recordingSeconds = 0;
+  final ValueNotifier<int> _recordingSecondsNotifier = ValueNotifier<int>(0);
 
   double _currentSpeed = 1.0;
   double _currentHeight = 0.24;
@@ -116,6 +118,10 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
         sl.isRegistered<RecordingAudioService>()
             ? sl<RecordingAudioService>()
             : RecordingAudioService();
+
+    // Keep the display awake so the screen never dims or sleeps during framing
+    // or recording.
+    _audioService.setKeepScreenOn(true);
 
     // Enable both portrait & landscape recording + immersive edge-to-edge camera
     // mode (hiding status bar so teleprompter text sticks flush at y = 0 near lens).
@@ -415,6 +421,8 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
     _countdownTimer?.cancel();
     _recordingTimer?.cancel();
     _micDevicesSub?.cancel();
+    _recordingSecondsNotifier.dispose();
+    _audioService.setKeepScreenOn(false);
     _audioService.endRecordingAudioGuard();
     _recordingService.dispose();
     // Restore default portrait orientation & system bars for the rest of the app
@@ -464,6 +472,7 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
   Future<void> _startRecording() async {
     // Activate notification sound filtering & preferred mic routing BEFORE
     // MediaRecorder captures its first audio frame.
+    await _audioService.setKeepScreenOn(true);
     await _audioService.beginRecordingAudioGuard(
       silenceNotifications: _silenceNotifications,
     );
@@ -474,9 +483,9 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
     }
 
     widget.onRecordingStateChanged?.call(true);
+    _recordingSecondsNotifier.value = 0;
     setState(() {
       _isRecording = true;
-      _recordingSeconds = 0;
     });
 
     widget.onRecordingStarted?.call();
@@ -497,16 +506,36 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
         timer.cancel();
         return;
       }
-      setState(() => _recordingSeconds++);
-      if (_recordingSeconds >= widget.maxDurationSeconds) {
-        _stopRecording();
+      final nextSeconds = _recordingSecondsNotifier.value + 1;
+      _recordingSecondsNotifier.value = nextSeconds;
+      if (nextSeconds >= widget.maxDurationSeconds) {
+        _stopRecording(bypassMinDuration: true);
       }
     });
   }
 
-  Future<void> _stopRecording() async {
-    _recordingTimer?.cancel();
+  Future<void> _stopRecording({bool bypassMinDuration = false}) async {
     if (!_isRecording) return;
+
+    if (!bypassMinDuration &&
+        widget.minDurationSeconds > 0 &&
+        _recordingSecondsNotifier.value < widget.minDurationSeconds) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Keep recording for at least ${widget.minDurationSeconds}s',
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+      }
+      return;
+    }
+
+    _recordingTimer?.cancel();
 
     setState(() => _isRecording = false);
     widget.onRecordingStateChanged?.call(false);
@@ -871,19 +900,60 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
   /// Bottom shutter dock for Portrait mode: Close / REC badge on the left,
   /// Record Shutter dead-center, Hide Teleprompter on the right while
   /// recording (so tall overlays up to 90% have maximum vertical room), and
-  /// studio tools row neatly stacked above when idle.
+  /// studio tools row (or warmup progress bar) neatly stacked above so the
+  /// 78x78 Stop button is NEVER clipped or pushed off the bottom edge.
   Widget _buildPortraitBottomDock({required double bottomInset}) {
+    final targetSeconds = widget.progressTargetSeconds;
+    final showTargetProgress =
+        _isRecording && targetSeconds != null && targetSeconds > 0;
+    // Keep generous bottom clearance even when Android immersiveSticky reports
+    // bottomInset == 0 so Android 3-button / gesture nav bars never overlap the
+    // Stop button.
+    final safeBottom = bottomInset > 0 ? bottomInset + 16.0 : 52.0;
+
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset + 10),
+      padding: EdgeInsets.fromLTRB(16, 0, 16, safeBottom),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (showTargetProgress) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 32),
+              child: ValueListenableBuilder<int>(
+                valueListenable: _recordingSecondsNotifier,
+                builder: (context, elapsedSeconds, _) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      LinearProgressIndicator(
+                        value: (elapsedSeconds / targetSeconds).clamp(0.0, 1.0),
+                        backgroundColor: Colors.white.withValues(alpha: 0.25),
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          AppColors.error,
+                        ),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '${math.max(0, targetSeconds - elapsedSeconds)}s remaining',
+                        style: AppTypography.bodyStrong(
+                          color: const Color(0xFFF7F8F0),
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           if (!_isRecording) ...[
             _buildStudioToolsRow(isLandscape: false),
             const SizedBox(height: 10),
           ],
           SizedBox(
-            height: 80,
+            height: 82,
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -900,7 +970,7 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
                               )
                               : const SizedBox(width: 38)),
                 ),
-                _buildRecordingControlsWidget(),
+                _buildRecordingControlsWidget(showProgressBar: false),
                 if (_isRecording && _hasScript)
                   Align(
                     alignment: Alignment.centerRight,
@@ -1005,14 +1075,20 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
     );
   }
 
-  Widget _buildRecordingControlsWidget() {
-    return RecordingControls(
-      isRecording: _isRecording,
-      isInitializing: _isInitializing,
-      recordingSeconds: _recordingSeconds,
-      progressTargetSeconds: widget.progressTargetSeconds,
-      onStartCountdown: _startCountdown,
-      onStopRecording: _stopRecording,
+  Widget _buildRecordingControlsWidget({bool showProgressBar = true}) {
+    return ValueListenableBuilder<int>(
+      valueListenable: _recordingSecondsNotifier,
+      builder: (context, elapsedSeconds, _) {
+        return RecordingControls(
+          isRecording: _isRecording,
+          isInitializing: _isInitializing,
+          recordingSeconds: elapsedSeconds,
+          progressTargetSeconds: widget.progressTargetSeconds,
+          showProgressBar: showProgressBar,
+          onStartCountdown: _startCountdown,
+          onStopRecording: _stopRecording,
+        );
+      },
     );
   }
 
@@ -1144,6 +1220,17 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
         !isLowerOverlay &&
         _currentHeight <= 0.58;
 
+    final portraitSafeBottom =
+        mediaPad.bottom > 0 ? mediaPad.bottom + 16.0 : 52.0;
+    final hasWarmupProgress =
+        _isRecording &&
+        widget.progressTargetSeconds != null &&
+        widget.progressTargetSeconds! > 0;
+    final portraitRecordingReserve =
+        portraitSafeBottom + (hasWarmupProgress ? 148.0 : 106.0);
+    final portraitIdleReserve =
+        portraitSafeBottom + (showCoach ? 220.0 : 162.0);
+
     final overlayHeight = TeleprompterScrollMath.computeOverlayHeight(
       containerHeight: constraints.maxHeight,
       heightFraction: _currentHeight,
@@ -1153,8 +1240,7 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
               ? (_isRecording
                   ? (mediaPad.bottom + 8.0)
                   : (mediaPad.bottom + 64.0))
-              : (mediaPad.bottom +
-                  (_isRecording ? 96.0 : (showCoach ? 204.0 : 146.0))),
+              : (_isRecording ? portraitRecordingReserve : portraitIdleReserve),
     );
 
     final horizontalLeftInset =
@@ -1177,7 +1263,9 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
                         ? (_isRecording
                             ? mediaPad.bottom + 8.0
                             : mediaPad.bottom + 64.0)
-                        : (mediaPad.bottom + (_isRecording ? 96.0 : 146.0)))
+                        : (_isRecording
+                            ? portraitRecordingReserve
+                            : portraitIdleReserve))
                     : null,
             left: horizontalLeftInset,
             right: horizontalRightInset,
@@ -1351,12 +1439,17 @@ class _UnifiedRecordingViewState extends State<UnifiedRecordingView> {
             ),
           ),
           const SizedBox(width: 7),
-          Text(
-            _formatDuration(_recordingSeconds),
-            style: AppTypography.bodyStrong(
-              color: const Color(0xFFF7F8F0),
-              fontSize: 13,
-            ),
+          ValueListenableBuilder<int>(
+            valueListenable: _recordingSecondsNotifier,
+            builder: (context, elapsedSeconds, _) {
+              return Text(
+                _formatDuration(elapsedSeconds),
+                style: AppTypography.bodyStrong(
+                  color: const Color(0xFFF7F8F0),
+                  fontSize: 13,
+                ),
+              );
+            },
           ),
           if (_silenceNotifications) ...[
             const SizedBox(width: 6),

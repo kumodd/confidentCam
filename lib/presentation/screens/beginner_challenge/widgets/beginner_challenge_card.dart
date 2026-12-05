@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../core/config/app_config.dart';
+import '../../../../core/config/remote_config_service.dart';
 import '../../../../core/di/injection_container.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../domain/repositories/script_repository.dart';
@@ -29,11 +31,15 @@ class BeginnerChallengeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final totalDays =
+        sl.isRegistered<RemoteConfigService>()
+            ? sl<RemoteConfigService>().totalDays
+            : AppConfig.totalDays;
     return SageMetricCard(
       icon: Icons.rocket_launch_outlined,
       iconColor: AppColors.primaryOlive,
       label: 'CHALLENGE',
-      value: '30-Day Plan',
+      value: '$totalDays-Day Plan',
       subtitle: 'Beginner Challenge',
       showWaveAccent: true,
       waveColor: AppColors.primaryOlive,
@@ -71,6 +77,7 @@ class BeginnerChallengeCard extends StatelessWidget {
         context,
         userId: userId,
         userName: userName,
+        onChallengeStarted: onChallengeStarted,
       );
     }
   }
@@ -101,43 +108,60 @@ class BeginnerChallengeCard extends StatelessWidget {
     BuildContext context, {
     required String userId,
     String? userName,
+    VoidCallback? onChallengeStarted,
   }) {
+    final progressBloc = context.read<ProgressBloc>();
     final warmupBloc = context.read<WarmupBloc>();
+    final progressState = progressBloc.state;
     final warmupState = warmupBloc.state;
 
-    if (warmupState is WarmupOverview && !warmupState.allWarmupsComplete) {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => BlocProvider.value(
-            value: warmupBloc,
-            child: WarmupOverviewScreen(userName: userName),
-          ),
-        ),
-      );
-    } else if (warmupState is AllWarmupsComplete ||
-        (warmupState is WarmupOverview && warmupState.allWarmupsComplete)) {
-      final progressState = context.read<ProgressBloc>().state;
+    void refreshAfterReturn() {
+      progressBloc.add(ProgressLoaded(userId));
+      warmupBloc.add(WarmupStatusLoaded(userId));
+      onChallengeStarted?.call();
+    }
+
+    // ProgressBloc is the single source of truth once loaded (and never
+    // regresses after Day 1 is completed).
+    final bool? progressWarmupsDone =
+        progressState is ProgressLoadSuccess
+            ? progressState.progress.allWarmupsComplete
+            : null;
+    final bool warmupBlocDone =
+        warmupState is AllWarmupsComplete ||
+        (warmupState is WarmupOverview && warmupState.allWarmupsComplete);
+    final bool allWarmupsDone = progressWarmupsDone ?? warmupBlocDone;
+
+    if (allWarmupsDone) {
+      final totalDays =
+          sl.isRegistered<RemoteConfigService>()
+              ? sl<RemoteConfigService>().totalDays
+              : AppConfig.totalDays;
       final nextDay = progressState is ProgressLoadSuccess
-          ? (progressState.progress.currentDay + 1).clamp(1, 30)
+          ? (progressState.progress.currentDay + 1).clamp(1, totalDays)
           : 1;
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => DayChallengeOverviewScreen(
-            userId: userId,
-            dayNumber: nextDay,
-          ),
-        ),
-      );
+      Navigator.of(context)
+          .push(
+            MaterialPageRoute(
+              builder: (_) => DayChallengeOverviewScreen(
+                userId: userId,
+                dayNumber: nextDay,
+              ),
+            ),
+          )
+          .then((_) => refreshAfterReturn());
     } else {
       warmupBloc.add(WarmupStatusLoaded(userId));
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => BlocProvider.value(
-            value: warmupBloc,
-            child: WarmupOverviewScreen(userName: userName),
-          ),
-        ),
-      );
+      Navigator.of(context)
+          .push(
+            MaterialPageRoute(
+              builder: (_) => BlocProvider.value(
+                value: warmupBloc,
+                child: WarmupOverviewScreen(userName: userName),
+              ),
+            ),
+          )
+          .then((_) => refreshAfterReturn());
     }
   }
 }

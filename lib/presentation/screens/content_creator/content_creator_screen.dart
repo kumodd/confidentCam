@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../services/recording_audio_service.dart';
 import '../../bloc/content_creator/content_creator_bloc.dart';
 import '../../bloc/content_creator/content_creator_event.dart';
 import '../../bloc/content_creator/content_creator_state.dart';
@@ -69,12 +70,20 @@ class _ContentCreatorScreenState extends State<ContentCreatorScreen>
       if (_tabController.index != 0) {
         FocusManager.instance.primaryFocus?.unfocus();
       }
+      if (sl.isRegistered<RecordingAudioService>()) {
+        sl<RecordingAudioService>().setKeepScreenOn(
+          _tabController.index == 2 || _isRecordingNotifier.value,
+        );
+      }
       if (mounted) setState(() {});
     });
   }
 
   @override
   void dispose() {
+    if (sl.isRegistered<RecordingAudioService>()) {
+      sl<RecordingAudioService>().setKeepScreenOn(false);
+    }
     _tabController.dispose();
     _isRecordingNotifier.dispose();
     super.dispose();

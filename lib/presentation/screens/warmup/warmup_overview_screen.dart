@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/warmup.dart';
+import '../../../domain/repositories/auth_repository.dart';
+import '../../bloc/progress/progress_bloc.dart';
 import '../../bloc/warmup/warmup_bloc.dart';
 import '../../bloc/warmup/warmup_event.dart';
 import '../../bloc/warmup/warmup_state.dart';
+import '../challenge/day_challenge_overview_screen.dart';
 import 'warmup_recording_screen.dart';
 
 /// Warmup overview screen showing all 3 warmups.
@@ -36,7 +40,14 @@ class _WarmupOverviewScreenState extends State<WarmupOverviewScreen> {
   }
 
   void _reloadStatus() {
-    context.read<WarmupBloc>().add(WarmupReloadRequested());
+    final warmupBloc = context.read<WarmupBloc>();
+    final uid = warmupBloc.userId ?? sl<AuthRepository>().currentUserId;
+    if (uid != null && uid.isNotEmpty) {
+      warmupBloc.add(WarmupStatusLoaded(uid));
+      context.read<ProgressBloc>().add(ProgressLoaded(uid));
+    } else {
+      warmupBloc.add(const WarmupReloadRequested());
+    }
   }
 
   @override
@@ -51,12 +62,7 @@ class _WarmupOverviewScreenState extends State<WarmupOverviewScreen> {
         ),
       ),
       body: SafeArea(
-        child: BlocConsumer<WarmupBloc, WarmupState>(
-          listener: (context, state) {
-            if (state is WarmupDayComplete && state.isLastWarmup) {
-              Navigator.of(context).pop();
-            }
-          },
+        child: BlocBuilder<WarmupBloc, WarmupState>(
           builder: (context, state) {
             if (state is WarmupLoading) {
               return Center(
@@ -469,8 +475,25 @@ class _AllComplete extends StatelessWidget {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text('Start Day 1'),
+                  onPressed: () {
+                    final uid =
+                        context.read<WarmupBloc>().userId ??
+                        sl<AuthRepository>().currentUserId;
+                    if (uid != null && uid.isNotEmpty) {
+                      Navigator.of(context).pushReplacement(
+                        MaterialPageRoute(
+                          builder:
+                              (_) => DayChallengeOverviewScreen(
+                                userId: uid,
+                                dayNumber: 1,
+                              ),
+                        ),
+                      );
+                    } else {
+                      Navigator.of(context).pop();
+                    }
+                  },
+                  child: const Text('Start Day 1'),
                 ),
               ),
             ],

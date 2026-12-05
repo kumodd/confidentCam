@@ -210,6 +210,17 @@ class RemoteConfigService extends ChangeNotifier {
     return clamped;
   }
 
+  double _getDouble(String key, double fallback, {double? min, double? max}) {
+    final raw = _config[key]?.trim();
+    if (raw == null || raw.isEmpty) return fallback;
+    final parsed = double.tryParse(raw);
+    if (parsed == null) return fallback;
+    var clamped = parsed;
+    if (min != null && clamped < min) clamped = min;
+    if (max != null && clamped > max) clamped = max;
+    return clamped;
+  }
+
   String _getString(String key, String fallback) {
     final raw = _config[key]?.trim();
     if (raw == null || raw.isEmpty) return fallback;
@@ -226,18 +237,18 @@ class RemoteConfigService extends ChangeNotifier {
   bool get enablePhoneAuth =>
       _getActivationBool('enable_phone_auth', AppConfig.enablePhoneAuth);
 
+  bool get enableGoogleAuth => _getActivationBool('enable_google_auth', false);
+
   /// Guarantees at least one auth method stays enabled so users cannot be
-  /// locked out of the login screen if both remote flags are turned off.
+  /// locked out of the login screen if all remote auth flags are turned off.
   bool get enableEmailAuth {
     final emailEnabled =
         _getActivationBool('enable_email_auth', AppConfig.enableEmailAuth);
-    if (!emailEnabled && !enablePhoneAuth) {
+    if (!emailEnabled && !enablePhoneAuth && !enableGoogleAuth) {
       return true;
     }
     return emailEnabled;
   }
-
-  bool get enableGoogleAuth => _getActivationBool('enable_google_auth', false);
 
   int get otpLength => _getInt('otp_length', AppConfig.otpLength, min: 4, max: 8);
 
@@ -263,9 +274,12 @@ class RemoteConfigService extends ChangeNotifier {
       );
 
   // ---------------------------------------------------------------------------
-  // App Info & Force Update
+  // App Info, Branding & Force Update
   // ---------------------------------------------------------------------------
   String get appName => _getString('app_name', AppConfig.appName);
+  String get splashTitle => _getString('splash_title', appName);
+  String get splashTagline =>
+      _getString('splash_tagline', '$totalDays days to camera confidence');
   String get remoteAppVersion => _getString('app_version', AppConfig.appVersion);
   String get minSupportedVersion => _getString('min_supported_version', '1.0.0');
   bool get forceUpdateRequired =>
@@ -279,6 +293,17 @@ class RemoteConfigService extends ChangeNotifier {
         'https://play.google.com/store/apps/details?id=com.confidentcam.confident_cam',
       );
   String get appStoreUrl => _config['app_store_url']?.trim() ?? '';
+
+  // AI & Monetization tuning from app_config
+  String get openAiModel => _getString('openai_model', AppConfig.openAiModel);
+  double get openAiTemperature =>
+      _getDouble('openai_temperature', 1.0, min: 0.0, max: 2.0);
+  double get contentCreatorTemperature =>
+      _getDouble('content_creator_temperature', 0.9, min: 0.0, max: 2.0);
+  String get revenueCatEntitlement =>
+      _getString('revenuecat_entitlement', 'premium');
+  String get revenueCatOffering =>
+      _getString('revenuecat_offering', 'default');
 
   /// Returns true if [currentVersion] must update before continuing:
   /// - Always true when [currentVersion] < [minSupportedVersion].

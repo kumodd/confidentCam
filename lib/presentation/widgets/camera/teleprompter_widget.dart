@@ -119,8 +119,19 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
 
   late Ticker _ticker;
   Duration _lastTickElapsed = Duration.zero;
+  double? _preciseScrollOffset;
+  double _smoothedDt = 1.0 / 60.0;
   bool _isFixedScrollPaused = false;
   bool _isUserDragging = false;
+  double _lastMetricsMaxScroll = -1.0;
+  double _lastMetricsWidth = -1.0;
+  double _lastMetricsHeight = -1.0;
+  double _lastMetricsFontSize = -1.0;
+  double _lastMetricsSpeed = -1.0;
+  TextStyle? _cachedBaseTextStyle;
+  double _cachedStyleFontSize = -1.0;
+  double _cachedStyleLineHeight = -1.0;
+  Color? _cachedStyleColor;
 
   /// True when the user explicitly clicked Stop on voice tracking.
   bool _voiceTrackingStoppedByUser = false;
@@ -278,6 +289,8 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
     if (resetPosition && _scrollController.hasClients) {
       _scrollController.jumpTo(0.0);
     }
+    _preciseScrollOffset = resetPosition ? 0.0 : null;
+    _smoothedDt = 1.0 / 60.0;
 
     if (widget.voiceSyncEnabled) {
       _startVoiceTracking();
@@ -586,6 +599,8 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
     if (_isFixedSpeedFallbackDriving) {
       if (!_ticker.isActive) {
         _lastTickElapsed = Duration.zero;
+        _preciseScrollOffset = null;
+        _smoothedDt = 1.0 / 60.0;
         _ticker.start();
       }
     } else {
@@ -598,13 +613,16 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
       _ticker.stop();
     }
     _lastTickElapsed = Duration.zero;
+    _preciseScrollOffset = null;
   }
 
   void _refreshMetrics(double viewportWidth, double viewportHeight) {
+    double maxScroll = -1.0;
     double? laidOutContentHeight;
     if (_scrollController.hasClients) {
       final pos = _scrollController.position;
       if (pos.hasContentDimensions) {
+        maxScroll = pos.maxScrollExtent;
         final rawHeight =
             pos.maxScrollExtent +
             pos.viewportDimension -
@@ -615,6 +633,22 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
         }
       }
     }
+
+    // Avoid redundant recalculation & allocation on every VSync frame when
+    // layout dimensions, font size, speed, and scroll extent are unchanged.
+    if ((_lastMetricsWidth - viewportWidth).abs() < 0.5 &&
+        (_lastMetricsHeight - viewportHeight).abs() < 0.5 &&
+        (_lastMetricsFontSize - widget.fontSize).abs() < 0.01 &&
+        (_lastMetricsSpeed - widget.scrollSpeed).abs() < 0.001 &&
+        (_lastMetricsMaxScroll - maxScroll).abs() < 1.0) {
+      return;
+    }
+
+    _lastMetricsWidth = viewportWidth;
+    _lastMetricsHeight = viewportHeight;
+    _lastMetricsFontSize = widget.fontSize;
+    _lastMetricsSpeed = widget.scrollSpeed;
+    _lastMetricsMaxScroll = maxScroll;
 
     _currentMetrics = TeleprompterScrollMath.computeMetrics(
       viewportWidth: viewportWidth,
@@ -629,13 +663,14 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
   void _onFixedSpeedTick(Duration elapsed) {
     if (_lastTickElapsed == Duration.zero) {
       _lastTickElapsed = elapsed;
+      if (_scrollController.hasClients) {
+        _preciseScrollOffset = _scrollController.position.pixels;
+      }
       return;
     }
 
-    final dt = ((elapsed - _lastTickElapsed).inMicroseconds / 1000000.0).clamp(
-      0.0,
-      0.1,
-    );
+    final rawDt = ((elapsed - _lastTickElapsed).inMicroseconds / 1000000.0)
+        .clamp(0.0, 0.05);
     _lastTickElapsed = elapsed;
 
     if (!mounted ||
@@ -643,6 +678,7 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
         _isFixedScrollPaused ||
         !_isFixedSpeedFallbackDriving ||
         !_scrollController.hasClients) {
+      _preciseScrollOffset = null;
       return;
     }
 
@@ -651,18 +687,40 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
     final maxScroll = position.maxScrollExtent;
     if (maxScroll <= 0) return;
 
+    // Only refreshes if viewport/speed/extent actually changed (cached O(1)).
     _refreshMetrics(_lastViewportWidth, _lastViewportHeight);
-    final currentOffset = position.pixels;
 
-    if (currentOffset < maxScroll) {
-      final next = (currentOffset + _currentMetrics.pixelsPerSecond * dt)
+    // Smooth minor frame-time jitter (e.g., camera frame / GC variance) so
+    // scroll velocity remains visually rock-steady at 60/90/120Hz.
+    if (rawDt > 0.0) {
+      _smoothedDt =
+          rawDt < 0.04 ? (_smoothedDt * 0.78 + rawDt * 0.22) : rawDt;
+    }
+
+    // Maintain continuous double-precision scroll offset instead of reading
+    // back quantized position.pixels each frame (eliminates sub-pixel shake).
+    final baseOffset = _preciseScrollOffset ?? position.pixels;
+    if (baseOffset < maxScroll) {
+      final next = (baseOffset + _currentMetrics.pixelsPerSecond * _smoothedDt)
           .clamp(0.0, maxScroll);
-      _scrollController.jumpTo(next);
+      _preciseScrollOffset = next;
+      if ((next - position.pixels).abs() >= 0.01) {
+        _scrollController.jumpTo(next);
+      }
     }
   }
 
   TextStyle _baseScriptTextStyle(TeleprompterMetrics metrics, Color textColor) {
-    return GoogleFonts.inter(
+    if (_cachedBaseTextStyle != null &&
+        (_cachedStyleFontSize - metrics.effectiveFontSize).abs() < 0.01 &&
+        (_cachedStyleLineHeight - metrics.lineHeightFactor).abs() < 0.01 &&
+        _cachedStyleColor == textColor) {
+      return _cachedBaseTextStyle!;
+    }
+    _cachedStyleFontSize = metrics.effectiveFontSize;
+    _cachedStyleLineHeight = metrics.lineHeightFactor;
+    _cachedStyleColor = textColor;
+    _cachedBaseTextStyle = GoogleFonts.inter(
       color: textColor,
       fontSize: metrics.effectiveFontSize,
       height: metrics.lineHeightFactor,
@@ -671,6 +729,7 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
         Shadow(color: Color(0xCC000000), blurRadius: 6, offset: Offset(0, 1)),
       ],
     );
+    return _cachedBaseTextStyle!;
   }
 
   String _statusLabel() {
@@ -852,57 +911,48 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
                         ),
                       ),
                     ),
-                    // Scrollable script text with gentle top/bottom fade & touch drag
+                    // Scrollable script text isolated in RepaintBoundary (no
+                    // full-viewport ShaderMask saveLayer stall per frame)
                     NotificationListener<ScrollNotification>(
                       onNotification: (notification) {
                         if (notification is ScrollStartNotification &&
                             notification.dragDetails != null) {
                           _isUserDragging = true;
+                          _preciseScrollOffset = null;
                         } else if (notification is ScrollEndNotification) {
                           if (_isUserDragging) {
                             _isUserDragging = false;
-                            if (_scrollController.hasClients &&
-                                _isVoiceTrackingActive) {
-                              _syncSentenceAnchorFromScrollOffset(
-                                _scrollController.offset,
-                              );
+                            if (_scrollController.hasClients) {
+                              _preciseScrollOffset = _scrollController.offset;
+                              if (_isVoiceTrackingActive) {
+                                _syncSentenceAnchorFromScrollOffset(
+                                  _scrollController.offset,
+                                );
+                              }
                             }
                           }
                         }
                         return false;
                       },
-                      child: ShaderMask(
-                        shaderCallback: (Rect bounds) {
-                          return LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.white,
-                              Colors.white,
-                              Colors.white.withValues(alpha: 0.0),
-                            ],
-                            stops: const [0.0, 0.84, 1.0],
-                          ).createShader(bounds);
-                        },
-                        blendMode: BlendMode.dstIn,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: () {
-                            if (_isVoiceTrackingActive) {
-                              if (voiceRunning) {
-                                _pauseVoiceTracking();
-                              } else {
-                                _startVoiceTracking();
-                              }
-                            } else if (widget.isRecording &&
-                                _isFixedSpeedFallbackDriving) {
-                              setState(
-                                () =>
-                                    _isFixedScrollPaused =
-                                        !_isFixedScrollPaused,
-                              );
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () {
+                          if (_isVoiceTrackingActive) {
+                            if (voiceRunning) {
+                              _pauseVoiceTracking();
+                            } else {
+                              _startVoiceTracking();
                             }
-                          },
+                          } else if (widget.isRecording &&
+                              _isFixedSpeedFallbackDriving) {
+                            setState(
+                              () =>
+                                  _isFixedScrollPaused =
+                                      !_isFixedScrollPaused,
+                            );
+                          }
+                        },
+                        child: RepaintBoundary(
                           child: Transform(
                             alignment: Alignment.center,
                             transform:
@@ -917,15 +967,40 @@ class _TeleprompterWidgetState extends State<TeleprompterWidget>
                                 horizontalPad,
                                 metrics.bottomPadding,
                               ),
-                              physics: const BouncingScrollPhysics(),
-                              child: Column(
-                                key: _contentColumnKey,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: _buildSectionWidgets(
-                                  metrics: metrics,
-                                  resolvedTextColor: resolvedTextColor,
+                              physics: const ClampingScrollPhysics(),
+                              child: RepaintBoundary(
+                                child: Column(
+                                  key: _contentColumnKey,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: _buildSectionWidgets(
+                                    metrics: metrics,
+                                    resolvedTextColor: resolvedTextColor,
+                                  ),
                                 ),
                               ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Lightweight bottom fade strip (zero offscreen saveLayer cost)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 26,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                const Color(0xFF121512).withValues(alpha: 0.0),
+                                const Color(
+                                  0xFF121512,
+                                ).withValues(alpha: (bgAlpha + 0.25).clamp(0.0, 0.92)),
+                              ],
                             ),
                           ),
                         ),

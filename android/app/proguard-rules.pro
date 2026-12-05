@@ -6,8 +6,10 @@
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugins.** { *; }
 
-# Play Core / deferred components (referenced optionally by Flutter embedding)
+# Play Core / In-App Updates & deferred components
 -dontwarn com.google.android.play.core.**
+-keep class com.google.android.play.core.appupdate.** { *; }
+-keep class com.google.android.play.core.install.** { *; }
 
 # speech_to_text plugin classes
 -keep class com.csdcorp.speech_to_text.** { *; }

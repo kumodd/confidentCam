@@ -30,13 +30,16 @@ class UserProgress extends Equatable {
     this.completedDays = const [],
   });
 
-  /// Check if all warmups are completed (alias)
-  bool get warmupsComplete =>
-      warmup0Complete && warmup1Complete && warmup2Complete;
+  /// Check if all warmups are completed (alias).
+  /// Also true if the user has already completed at least Day 1 so the Days tab
+  /// never regresses to asking for warmups.
+  bool get warmupsComplete => allWarmupsComplete;
 
   /// Check if all warmups are completed
   bool get allWarmupsComplete =>
-      warmup0Complete && warmup1Complete && warmup2Complete;
+      (warmup0Complete && warmup1Complete && warmup2Complete) ||
+      currentDay > 0 ||
+      completedDays.isNotEmpty;
 
   /// Get number of warmups completed
   int get warmupsCompleted {
@@ -79,8 +82,13 @@ class UserProgress extends Equatable {
   /// 3. Day is currentDay + 1 AND it's a new calendar day since last completion
   /// 4. DevMode is enabled (bypasses all restrictions)
   /// 5. Premium user can access without waiting
-  bool isDayUnlocked(int day, {bool devMode = false, bool isPremium = false}) {
-    if (day < 1 || day > 30) return false;
+  bool isDayUnlocked(
+    int day, {
+    bool devMode = false,
+    bool isPremium = false,
+    int totalDays = 30,
+  }) {
+    if (day < 1 || day > totalDays) return false;
     if (!allWarmupsComplete) return false;
 
     // DevMode bypasses all day restrictions
@@ -131,7 +139,7 @@ class UserProgress extends Equatable {
 
   /// Check if a specific day is completed
   bool isDayCompleted(int day) {
-    return day <= currentDay;
+    return day <= currentDay || completedDays.any((c) => c.dayNumber == day);
   }
 
   /// Get completion details for a specific day

@@ -76,6 +76,9 @@ class _FakeRemoteAuthDataSource implements SupabaseAuthDataSource {
       throw UnimplementedError();
 
   @override
+  Future<void> signInWithGoogle() async {}
+
+  @override
   Future<(Map<String, dynamic>, bool)> verifyEmailOtp(
     String email,
     String otp,
@@ -191,6 +194,10 @@ class _FakeAuthRepository implements AuthRepository {
     String? phone,
   }) =>
       throw UnimplementedError();
+
+  @override
+  Future<Either<failures.Failure, void>> signInWithGoogle() async =>
+      const Right(null);
 
   @override
   Future<Either<failures.Failure, (User, bool)>> verifyEmailOtp(

@@ -68,11 +68,8 @@ class OnboardingInProgress extends OnboardingState {
   /// Check if current step can proceed
   bool get canProceed {
     if (currentStep == 0) {
-      // Personal info - require name and age
-      return firstName != null &&
-          firstName!.isNotEmpty &&
-          age != null &&
-          age! > 0;
+      // Personal info - only first name is required; age/location are optional.
+      return firstName != null && firstName!.trim().isNotEmpty;
     }
     if (currentStep == 1) {
       // Goal selection

@@ -111,3 +111,18 @@ class ResendEmailOtpRequested extends AuthEvent {
   @override
   List<Object?> get props => [email];
 }
+
+/// Update display name in current authenticated state without re-triggering AuthLoading
+class DisplayNameLocallyUpdated extends AuthEvent {
+  final String displayName;
+
+  const DisplayNameLocallyUpdated(this.displayName);
+
+  @override
+  List<Object?> get props => [displayName];
+}
+
+/// Request Google OAuth sign-in (controlled by `enable_google_auth` in app_config)
+class GoogleSignInRequested extends AuthEvent {
+  const GoogleSignInRequested();
+}

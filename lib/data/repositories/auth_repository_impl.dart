@@ -340,6 +340,27 @@ class AuthRepositoryImpl implements AuthRepository {
   }
 
   @override
+  Future<Either<Failure, void>> signInWithGoogle() async {
+    if (!await networkInfo.isConnected) {
+      return const Left(NetworkFailure());
+    }
+
+    try {
+      await remoteDataSource.signInWithGoogle();
+      return const Right(null);
+    } on AuthException catch (e) {
+      logger.e('Auth error during Google sign-in', e);
+      return Left(AuthFailure(message: e.message, code: e.code));
+    } on ServerException catch (e) {
+      logger.e('Server error during Google sign-in', e);
+      return Left(ServerFailure(message: e.message, code: e.code));
+    } catch (e) {
+      logger.e('Unexpected error during Google sign-in', e);
+      return const Left(ServerFailure(message: 'Failed to sign in with Google'));
+    }
+  }
+
+  @override
   String? get currentUserId =>
       remoteDataSource.currentUserId ?? localDataSource.userId;
 }

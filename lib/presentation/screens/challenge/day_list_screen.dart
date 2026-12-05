@@ -10,6 +10,7 @@ import '../../../domain/entities/daily_completion.dart';
 import '../../../domain/entities/user_progress.dart';
 import '../../bloc/progress/progress_bloc.dart';
 import '../../bloc/warmup/warmup_bloc.dart';
+import '../../bloc/warmup/warmup_event.dart';
 import '../warmup/warmup_overview_screen.dart';
 import 'day_challenge_overview_screen.dart';
 import 'day_details_screen.dart';
@@ -20,100 +21,132 @@ class DayListScreen extends StatelessWidget {
 
   const DayListScreen({super.key, required this.userId});
 
+  void _refreshBlocs(ProgressBloc progressBloc, WarmupBloc warmupBloc) {
+    progressBloc.add(ProgressLoaded(userId));
+    warmupBloc.add(WarmupStatusLoaded(userId));
+  }
+
+  void _refreshState(BuildContext context) {
+    if (!context.mounted) return;
+    _refreshBlocs(context.read<ProgressBloc>(), context.read<WarmupBloc>());
+  }
+
+  RemoteConfigService? get _remoteConfig =>
+      sl.isRegistered<RemoteConfigService>() ? sl<RemoteConfigService>() : null;
+
+  int get _totalDays => _remoteConfig?.totalDays ?? AppConfig.totalDays;
+  int get _totalWarmups => _remoteConfig?.totalWarmups ?? AppConfig.totalWarmups;
+
   @override
   Widget build(BuildContext context) {
+    final totalDays = _totalDays;
+    final totalWarmups = _totalWarmups;
     return Container(
       color: AppColors.background,
       child: SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(22, 16, 22, 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '30-Day Challenge',
-                      style: AppTypography.headingLarge(fontSize: 25),
-                    ),
-                    OlivePillBadge(
-                      label: 'Daily Grid',
-                      icon: Icons.calendar_today_outlined,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // Summary status card
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
-                child: BlocBuilder<ProgressBloc, ProgressState>(
-                  builder: (context, state) {
-                    final progress =
-                        state is ProgressLoadSuccess ? state.progress : null;
-                    final completed = progress?.currentDay ?? 0;
-                    final warmupsDone = progress?.warmupsComplete ?? false;
-                    return SageStatusCard(
-                      title:
-                          warmupsDone
-                              ? 'Progress: $completed of 30 Days'
-                              : 'Warmups Required First',
-                      subtitle:
-                          warmupsDone
-                              ? 'Complete one video challenge each day to build lasting camera confidence'
-                              : 'Finish all 3 warmups before unlocking Day 1 of the 30-day challenge',
-                      actionLabel:
-                          warmupsDone
-                              ? 'Day ${(completed + 1).clamp(1, 30)}'
-                              : 'Warmups',
-                      onActionTap: () {
-                        if (!warmupsDone) {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder:
-                                  (_) => BlocProvider.value(
-                                    value: context.read<WarmupBloc>(),
-                                    child: WarmupOverviewScreen(),
-                                  ),
-                            ),
-                          );
-                        } else {
-                          _openDay(
-                            context,
-                            (completed + 1).clamp(1, 30),
-                            progress,
-                          );
-                        }
-                      },
-                    );
-                  },
-                ),
-              ),
-            ),
-
-            // 30-Day Grid inside a SageCard container
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              sliver: BlocBuilder<ProgressBloc, ProgressState>(
-                builder: (context, state) {
-                  UserProgress? progress;
-                  if (state is ProgressLoadSuccess) {
-                    progress = state.progress;
-                  }
-
-                  return SliverGrid(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) => _DayCard(
-                        day: index + 1,
-                        progress: progress,
-                        userId: userId,
-                        onTap: () => _openDay(context, index + 1, progress),
+        child: RefreshIndicator(
+          color: AppColors.primaryOlive,
+          onRefresh: () async {
+            _refreshState(context);
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+          },
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 16, 22, 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '$totalDays-Day Challenge',
+                        style: AppTypography.headingLarge(fontSize: 25),
                       ),
-                      childCount: 30,
-                    ),
+                      OlivePillBadge(
+                        label: 'Daily Grid',
+                        icon: Icons.calendar_today_outlined,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // Summary status card
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
+                  child: BlocBuilder<ProgressBloc, ProgressState>(
+                    builder: (context, state) {
+                      final progress =
+                          state is ProgressLoadSuccess ? state.progress : null;
+                      final completed = progress?.currentDay ?? 0;
+                      final warmupsDone = progress?.warmupsComplete ?? false;
+                      return SageStatusCard(
+                        title:
+                            warmupsDone
+                                ? 'Progress: $completed of $totalDays Days'
+                                : 'Warmups Required First',
+                        subtitle:
+                            warmupsDone
+                                ? 'Complete one video challenge each day to build lasting camera confidence'
+                                : 'Finish all $totalWarmups warmups before unlocking Day 1 of the $totalDays-day challenge',
+                        actionLabel:
+                            warmupsDone
+                                ? 'Day ${(completed + 1).clamp(1, totalDays)}'
+                                : 'Warmups',
+                        onActionTap: () {
+                          if (!warmupsDone) {
+                            final progressBloc = context.read<ProgressBloc>();
+                            final warmupBloc = context.read<WarmupBloc>();
+                            Navigator.of(context)
+                                .push(
+                                  MaterialPageRoute(
+                                    builder:
+                                        (_) => BlocProvider.value(
+                                          value: warmupBloc,
+                                          child: WarmupOverviewScreen(),
+                                        ),
+                                  ),
+                                )
+                                .then(
+                                  (_) =>
+                                      _refreshBlocs(progressBloc, warmupBloc),
+                                );
+                          } else {
+                            _openDay(
+                              context,
+                              (completed + 1).clamp(1, totalDays),
+                              progress,
+                            );
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ),
+
+              // Challenge Grid inside a SageCard container
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                sliver: BlocBuilder<ProgressBloc, ProgressState>(
+                  builder: (context, state) {
+                    UserProgress? progress;
+                    if (state is ProgressLoadSuccess) {
+                      progress = state.progress;
+                    }
+
+                    return SliverGrid(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) => _DayCard(
+                          day: index + 1,
+                          progress: progress,
+                          userId: userId,
+                          onTap: () => _openDay(context, index + 1, progress),
+                        ),
+                        childCount: totalDays,
+                      ),
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 5,
                       mainAxisSpacing: 10,
@@ -153,11 +186,15 @@ class DayListScreen extends StatelessWidget {
           ],
         ),
       ),
+    ),
     );
   }
 
   void _openDay(BuildContext context, int day, UserProgress? progress) {
-    if (progress == null) return;
+    if (progress == null) {
+      _refreshState(context);
+      return;
+    }
 
     final remoteConfig =
         sl.isRegistered<RemoteConfigService>()
@@ -169,6 +206,7 @@ class DayListScreen extends StatelessWidget {
       day,
       devMode: remoteConfig?.devMode ?? AppConfig.devMode,
       isPremium: remoteConfig?.isPremiumUser ?? AppConfig.isPremiumUser,
+      totalDays: remoteConfig?.totalDays ?? AppConfig.totalDays,
     );
     final currentDay = progress.currentDay;
 
@@ -180,15 +218,19 @@ class DayListScreen extends StatelessWidget {
         'Go to Warmups',
         Icons.play_circle_outline_rounded,
         onAction: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder:
-                  (_) => BlocProvider.value(
-                    value: context.read<WarmupBloc>(),
-                    child: WarmupOverviewScreen(),
-                  ),
-            ),
-          );
+          final progressBloc = context.read<ProgressBloc>();
+          final warmupBloc = context.read<WarmupBloc>();
+          Navigator.of(context)
+              .push(
+                MaterialPageRoute(
+                  builder:
+                      (_) => BlocProvider.value(
+                        value: warmupBloc,
+                        child: WarmupOverviewScreen(),
+                      ),
+                ),
+              )
+              .then((_) => _refreshBlocs(progressBloc, warmupBloc));
         },
       );
       return;
@@ -247,12 +289,17 @@ class DayListScreen extends StatelessWidget {
       return;
     }
 
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder:
-            (_) => DayChallengeOverviewScreen(userId: userId, dayNumber: day),
-      ),
-    );
+    final progressBloc = context.read<ProgressBloc>();
+    final warmupBloc = context.read<WarmupBloc>();
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder:
+                (_) =>
+                    DayChallengeOverviewScreen(userId: userId, dayNumber: day),
+          ),
+        )
+        .then((_) => _refreshBlocs(progressBloc, warmupBloc));
   }
 
   void _showLockedDayDialog(
@@ -319,34 +366,46 @@ class DayListScreen extends StatelessWidget {
               TextButton(
                 onPressed: () {
                   Navigator.pop(ctx);
-                  if (completion != null) {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder:
-                            (_) => DayDetailsScreen(
-                              userId: userId,
-                              dayNumber: day,
-                              completion: completion,
-                              progress: progress,
-                            ),
-                      ),
-                    );
-                  }
+                  final resolvedCompletion =
+                      completion ??
+                      DailyCompletion(
+                        id: 'local_day_$day',
+                        userId: userId,
+                        dayNumber: day,
+                        videoFilename: 'day_$day',
+                        checklistResponses: const [],
+                        completedAt: progress.lastCompletedDate ?? DateTime.now(),
+                      );
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder:
+                          (_) => DayDetailsScreen(
+                            userId: userId,
+                            dayNumber: day,
+                            completion: resolvedCompletion,
+                            progress: progress,
+                          ),
+                    ),
+                  );
                 },
                 child: Text('View Details'),
               ),
               ElevatedButton(
                 onPressed: () {
+                  final progressBloc = context.read<ProgressBloc>();
+                  final warmupBloc = context.read<WarmupBloc>();
                   Navigator.pop(ctx);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder:
-                          (_) => DayChallengeOverviewScreen(
-                            userId: userId,
-                            dayNumber: day,
-                          ),
-                    ),
-                  );
+                  Navigator.of(context)
+                      .push(
+                        MaterialPageRoute(
+                          builder:
+                              (_) => DayChallengeOverviewScreen(
+                                userId: userId,
+                                dayNumber: day,
+                              ),
+                        ),
+                      )
+                      .then((_) => _refreshBlocs(progressBloc, warmupBloc));
                 },
                 child: Text('Record Again'),
               ),
@@ -373,8 +432,7 @@ class _DayCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final currentDay = progress?.currentDay ?? 0;
     final warmupsComplete = progress?.warmupsComplete ?? false;
-    final isComplete =
-        progress?.completedDays.any((c) => c.dayNumber == day) ?? false;
+    final isComplete = progress?.isDayCompleted(day) ?? false;
     final remoteConfig =
         sl.isRegistered<RemoteConfigService>()
             ? sl<RemoteConfigService>()
@@ -384,6 +442,7 @@ class _DayCard extends StatelessWidget {
           day,
           devMode: remoteConfig?.devMode ?? AppConfig.devMode,
           isPremium: remoteConfig?.isPremiumUser ?? AppConfig.isPremiumUser,
+          totalDays: remoteConfig?.totalDays ?? AppConfig.totalDays,
         ) ??
         false;
     final isCurrent = day == currentDay + 1 && warmupsComplete && isUnlocked;

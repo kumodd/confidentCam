@@ -24,6 +24,7 @@ import 'presentation/screens/onboarding/app_intro_onboarding_screen.dart';
 import 'presentation/screens/splash/splash_screen.dart';
 import 'presentation/screens/progress/dashboard_screen.dart';
 import 'presentation/widgets/common/network_status_banner.dart';
+import 'services/in_app_update_service.dart';
 
 class App extends StatefulWidget {
   const App({super.key});
@@ -33,17 +34,52 @@ class App extends StatefulWidget {
 }
 
 class _AppState extends State<App> with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
+      GlobalKey<ScaffoldMessengerState>();
+  InAppUpdateService? _inAppUpdateService;
+  String? _lastShownUpdateError;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _syncPlatformBrightness();
+    if (sl.isRegistered<InAppUpdateService>()) {
+      _inAppUpdateService = sl<InAppUpdateService>();
+      _inAppUpdateService!.addListener(_onInAppUpdateChanged);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _inAppUpdateService?.checkForUpdateOnLaunch();
+      });
+    }
   }
 
   @override
   void dispose() {
+    _inAppUpdateService?.removeListener(_onInAppUpdateChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _onInAppUpdateChanged() {
+    if (!mounted) return;
+    final service = _inAppUpdateService;
+    if (service == null) return;
+
+    final error = service.lastErrorMessage;
+    if (service.phase == InAppUpdatePhase.failed &&
+        error != null &&
+        error != _lastShownUpdateError) {
+      _lastShownUpdateError = error;
+      _scaffoldMessengerKey.currentState
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(error),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      service.clearError();
+    }
   }
 
   @override
@@ -55,9 +91,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (state == AppLifecycleState.resumed &&
-        sl.isRegistered<RemoteConfigService>()) {
-      sl<RemoteConfigService>().refresh();
+    if (state == AppLifecycleState.resumed) {
+      if (sl.isRegistered<RemoteConfigService>()) {
+        sl<RemoteConfigService>().refresh();
+      }
+      _inAppUpdateService?.handleAppResumed();
     }
   }
 
@@ -82,9 +120,14 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       AppColors.setDark(isDark);
       SystemChrome.setSystemUIOverlayStyle(AppTheme.systemOverlayStyle);
     }
+    final appTitle =
+        sl.isRegistered<RemoteConfigService>()
+            ? sl<RemoteConfigService>().appName
+            : AppConfig.appName;
     final easyLoadingInit = EasyLoading.init();
     return MaterialApp(
-      title: 'ConfidentCam',
+      title: appTitle,
+      scaffoldMessengerKey: _scaffoldMessengerKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
@@ -205,6 +248,9 @@ class _AuthWrapperState extends State<_AuthWrapper> {
       );
     }
 
+    final inAppUpdate =
+        sl.isRegistered<InAppUpdateService>() ? sl<InAppUpdateService>() : null;
+
     return Stack(
       children: [
         if (remoteConfig != null)
@@ -230,7 +276,102 @@ class _AuthWrapperState extends State<_AuthWrapper> {
             },
           ),
         ),
+        if (inAppUpdate != null)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: ListenableBuilder(
+              listenable: inAppUpdate,
+              builder: (_, __) {
+                if (!inAppUpdate.shouldShowRestartPrompt) {
+                  return const SizedBox.shrink();
+                }
+                return SafeArea(
+                  top: false,
+                  child: _FlexibleUpdateReadyBanner(
+                    onRestart: () => inAppUpdate.completeUpdate(),
+                    onLater: () => inAppUpdate.dismissRestartPrompt(),
+                  ),
+                );
+              },
+            ),
+          ),
       ],
+    );
+  }
+}
+
+class _FlexibleUpdateReadyBanner extends StatelessWidget {
+  final VoidCallback onRestart;
+  final VoidCallback onLater;
+
+  const _FlexibleUpdateReadyBanner({
+    required this.onRestart,
+    required this.onLater,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: SageCard(
+        padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+        borderColor: AppColors.primaryOlive,
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: AppColors.olivePillFill,
+                shape: BoxShape.circle,
+                border: Border.all(color: AppColors.olivePillBorder),
+              ),
+              child: Icon(
+                Icons.system_update_alt_rounded,
+                color: AppColors.primaryOlive,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Update ready to install',
+                    style: AppTypography.bodyStrong(fontSize: 14),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Restart the app to apply the latest update.',
+                    style: AppTypography.body(fontSize: 12.5),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: onLater,
+              child: const Text('Later'),
+            ),
+            const SizedBox(width: 4),
+            ElevatedButton(
+              onPressed: onRestart,
+              style: ElevatedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('Restart'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

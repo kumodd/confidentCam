@@ -15,6 +15,11 @@ class RecordingControls extends StatelessWidget {
   /// (e.g., for timed warmup sessions).
   final int? progressTargetSeconds;
 
+  /// Set to `false` when the parent layout renders the countdown progress bar
+  /// separately above the shutter row (prevents vertical clipping inside a
+  /// fixed-height shutter dock).
+  final bool showProgressBar;
+
   final VoidCallback onStartCountdown;
   final VoidCallback onStopRecording;
 
@@ -24,6 +29,7 @@ class RecordingControls extends StatelessWidget {
     required this.isInitializing,
     required this.recordingSeconds,
     this.progressTargetSeconds,
+    this.showProgressBar = true,
     required this.onStartCountdown,
     required this.onStopRecording,
   });
@@ -31,10 +37,15 @@ class RecordingControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final targetSeconds = progressTargetSeconds;
+    final renderProgress =
+        showProgressBar &&
+        isRecording &&
+        targetSeconds != null &&
+        targetSeconds > 0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (isRecording && targetSeconds != null && targetSeconds > 0)
+        if (renderProgress)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 48),
             child: Column(
@@ -56,8 +67,7 @@ class RecordingControls extends StatelessWidget {
               ],
             ),
           ),
-        if (isRecording && targetSeconds != null && targetSeconds > 0)
-          const SizedBox(height: 14),
+        if (renderProgress) const SizedBox(height: 14),
         Center(
           child:
               isRecording

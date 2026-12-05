@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
+import '../../../core/config/app_config.dart';
+import '../../../core/config/remote_config_service.dart';
+import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
 
 /// Splash screen shown during app initialization.
@@ -9,6 +12,16 @@ class SplashScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final remoteConfig =
+        sl.isRegistered<RemoteConfigService>()
+            ? sl<RemoteConfigService>()
+            : null;
+    final title = remoteConfig?.splashTitle ?? AppConfig.appName;
+    final tagline =
+        (remoteConfig?.splashTagline ??
+                '${AppConfig.totalDays} DAYS TO CAMERA CONFIDENCE')
+            .toUpperCase();
+
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Center(
@@ -55,7 +68,7 @@ class SplashScreen extends StatelessWidget {
 
             // App name
             Text(
-              'ConfidentCam',
+              title,
               style: AppTypography.headingLarge(fontSize: 30),
             ).animate().fadeIn(delay: 200.ms, duration: 500.ms),
 
@@ -63,12 +76,13 @@ class SplashScreen extends StatelessWidget {
 
             // Tagline
             Text(
-              '30 DAYS TO CAMERA CONFIDENCE',
+              tagline,
               style: AppTypography.uppercaseLabel(
                 fontSize: 11.5,
                 color: AppColors.secondaryText,
                 letterSpacing: 2.0,
               ),
+              textAlign: TextAlign.center,
             ).animate().fadeIn(delay: 350.ms, duration: 500.ms),
 
             const SizedBox(height: 44),

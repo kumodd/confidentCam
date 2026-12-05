@@ -34,16 +34,19 @@ class OtpVerificationScreen extends StatefulWidget {
 class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   final _otpController = TextEditingController();
   final _focusNode = FocusNode();
-  int _resendTimer = AppConfig.otpResendDelaySeconds;
+  int _resendTimer = 0;
   Timer? _resendCountdownTimer;
   Timer? _lockoutCountdownTimer;
   int _attemptCount = 0;
   bool _isLocked = false;
-  int _lockoutTimer = AppConfig.otpLockoutMinutes * 60;
+  int _lockoutTimer = 0;
   bool _awaitingVerification = false;
+  bool _isResending = false;
+  RemoteConfigService? _remoteConfigInstance;
 
   RemoteConfigService? get _remoteConfig =>
-      sl.isRegistered<RemoteConfigService>() ? sl<RemoteConfigService>() : null;
+      _remoteConfigInstance ??
+      (sl.isRegistered<RemoteConfigService>() ? sl<RemoteConfigService>() : null);
 
   HiveAuthDataSource? get _localAuth =>
       sl.isRegistered<HiveAuthDataSource>() ? sl<HiveAuthDataSource>() : null;
@@ -59,6 +62,12 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   @override
   void initState() {
     super.initState();
+    if (sl.isRegistered<RemoteConfigService>()) {
+      _remoteConfigInstance = sl<RemoteConfigService>();
+      _remoteConfigInstance!.addListener(_onRemoteConfigChanged);
+    }
+    _resendTimer = _resendDelaySeconds;
+    _lockoutTimer = _otpLockoutMinutes * 60;
     _restorePersistedLockoutState();
     _startResendTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -66,6 +75,11 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
         _focusNode.requestFocus();
       }
     });
+  }
+
+  void _onRemoteConfigChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _restorePersistedLockoutState() {
@@ -87,6 +101,8 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 
   @override
   void dispose() {
+    _remoteConfigInstance?.removeListener(_onRemoteConfigChanged);
+    EasyLoading.dismiss();
     _resendCountdownTimer?.cancel();
     _lockoutCountdownTimer?.cancel();
     _otpController.dispose();
@@ -165,6 +181,8 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
       backgroundColor: AppColors.background,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -221,15 +239,19 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                   final name = nameController.text.trim();
                   Navigator.of(sheetCtx).pop();
                   if (name.isNotEmpty) {
+                    EasyLoading.show(status: 'Saving...');
                     try {
                       await sl<UserRepository>()
                           .updateDisplayName(userId, name);
                       if (context.mounted) {
                         context.read<AuthBloc>().add(
-                              const SessionCheckRequested(),
+                              DisplayNameLocallyUpdated(name),
                             );
                       }
-                    } catch (_) {}
+                    } catch (_) {
+                    } finally {
+                      EasyLoading.dismiss();
+                    }
                   }
                   if (context.mounted) {
                     Navigator.of(context).popUntil((route) => route.isFirst);
@@ -260,6 +282,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   void _resendOtp() {
     if (_resendTimer == 0 && !_isLocked) {
       _awaitingVerification = false;
+      _isResending = true;
       if (widget.isEmail) {
         context.read<AuthBloc>().add(ResendEmailOtpRequested(widget.phone));
       } else {
@@ -300,13 +323,14 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
       listener: (context, state) {
         if (state is AuthVerifying) {
           EasyLoading.show(status: 'Verifying...');
-        } else if (state is AuthLoading) {
+        } else if (state is AuthLoading && _isResending) {
           EasyLoading.show(status: 'Resending code...');
         } else {
           EasyLoading.dismiss();
         }
 
         if (state is AuthCodeSent) {
+          _isResending = false;
           _startResendTimer();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -315,6 +339,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
             ),
           );
         } else if (state is AuthSuccess) {
+          _isResending = false;
           _awaitingVerification = false;
           _localAuth?.clearOtpAttemptState(widget.phone);
           if (state.isNewUser) {
@@ -323,6 +348,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
             Navigator.of(context).popUntil((route) => route.isFirst);
           }
         } else if (state is AuthFailure) {
+          _isResending = false;
           if (_awaitingVerification) {
             _awaitingVerification = false;
             _otpController.clear();

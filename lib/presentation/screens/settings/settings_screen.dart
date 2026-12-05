@@ -551,7 +551,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             _SettingsTile(
                               icon: Icons.auto_awesome_outlined,
                               title: 'App Intro Tour',
-                              subtitle: 'Replay the 5-step onboarding guide',
+                              subtitle: 'Replay the 3-step intro guide',
                               onTap: () {
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
@@ -587,7 +587,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               subtitle: 'How we handle your data',
                               onTap:
                                   () => _launchUrl(
-                                    'https://confidentcam.app/privacy-policy.html',
+                                    'https://confidentcreator.app/privacy-policy.html',
                                   ),
                             ),
                             const Divider(height: 1),
@@ -597,7 +597,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               subtitle: 'Usage terms and conditions',
                               onTap:
                                   () => _launchUrl(
-                                    'https://confidentcam.app/terms-of-service.html',
+                                    'https://confidentcreator.app/terms-of-service.html',
                                   ),
                             ),
                           ],
@@ -641,7 +641,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(height: 28),
                         Center(
                           child: Text(
-                            'ConfidentCam v${AppConfig.appVersion}',
+                            '${sl.isRegistered<RemoteConfigService>() ? sl<RemoteConfigService>().appName : AppConfig.appName} v${AppConfig.appVersion}',
                             style: AppTypography.body(
                               fontSize: 12.5,
                               color: AppColors.mutedText,

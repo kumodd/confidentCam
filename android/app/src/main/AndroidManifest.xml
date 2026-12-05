@@ -37,6 +37,15 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- Supabase OAuth redirect for dynamic Google Sign-In -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data
+                    android:scheme="io.confidentcam.app"
+                    android:host="login-callback"/>
+            </intent-filter>
         </activity>
         
         <!-- Scheduled notification receiver -->
@@ -55,6 +64,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Auto-download unbundled MLKit barcode model via Google Play Services -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
