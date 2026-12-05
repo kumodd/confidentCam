@@ -1,5 +1,8 @@
 /// Application-wide constants for ConfidentCam
 class AppConstants {
+  // Storage Scope Identifiers
+  static const String guestScopeId = 'guest';
+
   // Hive Box Names
   static const String authBox = 'auth_box';
   static const String progressBox = 'progress_box';

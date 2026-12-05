@@ -3,11 +3,12 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/guide_chapter.dart';
+import '../../bloc/auth/auth_bloc.dart';
 import '../../bloc/guide/guide_bloc.dart';
 import '../../bloc/guide/guide_event.dart';
 import '../../bloc/guide/guide_state.dart';
-import '../../screens/warmup/warmup_overview_screen.dart';
-import '../../bloc/warmup/warmup_bloc.dart';
+import '../../screens/beginner_challenge/widgets/beginner_challenge_card.dart';
+import '../../screens/progress/dashboard_screen.dart';
 import '../../screens/progress/guide_video_player_screen.dart';
 
 /// Guide section widget for dashboard in the sage & olive design language.
@@ -113,21 +114,14 @@ class _ChapterCardState extends State<_ChapterCard> {
 
   void _handleActionRoute(String route) {
     if (route == '/warmup') {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => BlocProvider.value(
-            value: context.read<WarmupBloc>(),
-            child: WarmupOverviewScreen(),
-          ),
-        ),
+      final authState = context.read<AuthBloc>().state;
+      BeginnerChallengeCard.launchFlow(
+        context,
+        userId: authState.activeScopeId,
+        userName: authState.currentUser?.displayName,
       );
     } else if (route == '/challenge') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Navigating to Challenges...'),
-          duration: Duration(seconds: 1),
-        ),
-      );
+      DashboardScreen.requestTabSwitch(1);
     }
   }
 

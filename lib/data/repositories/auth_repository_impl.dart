@@ -15,12 +15,16 @@ class AuthRepositoryImpl implements AuthRepository {
   final SupabaseAuthDataSource remoteDataSource;
   final HiveAuthDataSource localDataSource;
   final NetworkInfo networkInfo;
+  bool _isOfflineCachedSession = false;
 
   AuthRepositoryImpl({
     required this.remoteDataSource,
     required this.localDataSource,
     required this.networkInfo,
   });
+
+  @override
+  bool get isOfflineCachedSession => _isOfflineCachedSession;
 
   @override
   Future<Either<Failure, void>> sendOtp(String phone) async {
@@ -159,6 +163,7 @@ class AuthRepositoryImpl implements AuthRepository {
       if (isOnline) {
         final userData = await remoteDataSource.getCurrentUser();
         if (userData != null) {
+          _isOfflineCachedSession = false;
           final user = UserModel.fromJson(userData);
 
           // Update local cache
@@ -177,6 +182,7 @@ class AuthRepositoryImpl implements AuthRepository {
         // Never log the user in from stale Hive cache without a live JWT.
         final liveUserId = remoteDataSource.currentUserId;
         if (liveUserId == null) {
+          _isOfflineCachedSession = false;
           await localDataSource.clearSession();
           return Left(AuthFailure.sessionExpired());
         }
@@ -185,18 +191,23 @@ class AuthRepositoryImpl implements AuthRepository {
         // allow local cache ONLY if it matches the live Supabase user ID.
         final cachedSession = await localDataSource.getSession();
         if (cachedSession != null && cachedSession['user_id'] == liveUserId) {
+          _isOfflineCachedSession = false;
           return Right(_userFromCachedSession(cachedSession));
         }
 
+        _isOfflineCachedSession = false;
         return Left(AuthFailure.sessionExpired());
       }
 
-      // Offline only: restore cached session for offline access
+      // Offline only: restore cached session for offline access, marking it for
+      // online revalidation when connectivity returns.
       final cachedSession = await localDataSource.getSession();
       if (cachedSession != null && cachedSession['user_id'] != null) {
+        _isOfflineCachedSession = true;
         return Right(_userFromCachedSession(cachedSession));
       }
 
+      _isOfflineCachedSession = false;
       return Left(AuthFailure.sessionExpired());
     } catch (e) {
       logger.e('Error checking session', e);
@@ -222,6 +233,7 @@ class AuthRepositoryImpl implements AuthRepository {
   Future<Either<Failure, void>> logout() async {
     try {
       // Clear local session first
+      _isOfflineCachedSession = false;
       await localDataSource.clearSession();
 
       // Then logout from Supabase if online

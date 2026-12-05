@@ -12,6 +12,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../domain/entities/user_profile.dart';
 import '../../../domain/repositories/user_repository.dart';
+import '../../../services/auth_gate_service.dart';
 import '../../../services/video_storage_service.dart';
 import '../../bloc/auth/auth_bloc.dart';
 import '../../bloc/auth/auth_event.dart';
@@ -20,6 +21,7 @@ import '../../bloc/settings/settings_bloc.dart';
 import '../auth/qr_scanner_screen.dart';
 import '../onboarding/app_intro_onboarding_screen.dart';
 import 'edit_profile_screen.dart';
+import 'help_center_screen.dart';
 
 /// Fully functional settings screen in the sage & olive design system.
 class SettingsScreen extends StatefulWidget {
@@ -33,7 +35,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _storageBytes = 0;
   bool _loadingStorage = true;
   UserProfile? _currentProfile;
-  String? _currentUserId;
   String? _currentDisplayName;
   bool _deletingAccount = false;
 
@@ -59,7 +60,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadProfile() async {
     final authState = context.read<AuthBloc>().state;
     if (authState is AuthSuccess) {
-      _currentUserId = authState.user.id;
       _currentDisplayName = authState.user.displayName;
 
       final result = await sl<UserRepository>().getProfile(authState.user.id);
@@ -70,18 +70,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openEditProfile() async {
-    if (_currentUserId == null) return;
-    final updated = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder:
-            (_) => EditProfileScreen(
-              userId: _currentUserId!,
+    await AuthGateService.requireAuthentication(
+      context,
+      spec: AuthPromptSpec.editProfile(),
+      onAuthenticated: (user) async {
+        if (!mounted) return;
+        _currentDisplayName = user.displayName;
+        final updated = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => EditProfileScreen(
+              userId: user.id,
               currentDisplayName: _currentDisplayName,
               currentProfile: _currentProfile,
             ),
-      ),
+          ),
+        );
+        if (updated == true) _loadProfile();
+      },
     );
-    if (updated == true) _loadProfile();
   }
 
   String _formatBytes(int bytes) => formatBytes(bytes);
@@ -94,14 +100,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _deletingAccount = true;
         } else if (state is AuthLoggedOut) {
           EasyLoading.dismiss();
+          setState(() {
+            _currentDisplayName = null;
+            _currentProfile = null;
+          });
+          _loadStorage();
           if (_deletingAccount) {
             _deletingAccount = false;
             EasyLoading.showSuccess('Account deleted');
           }
+        } else if (state is AuthSuccess) {
+          _loadProfile();
+          _loadStorage();
         } else if (state is AuthFailure) {
           _deletingAccount = false;
           EasyLoading.dismiss();
-          EasyLoading.showError(state.message);
+          if (ModalRoute.of(context)?.isCurrent ?? true) {
+            EasyLoading.showError(state.message);
+          }
         }
       },
       child: BlocListener<SettingsBloc, SettingsState>(
@@ -126,105 +142,190 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: Container(
           color: AppColors.background,
           child: SafeArea(
-            child: BlocBuilder<SettingsBloc, SettingsState>(
-              builder: (context, state) {
-                final settings =
-                    (state is SettingsLoadSuccess)
-                        ? state.settings
-                        : (state is SettingsNotificationError)
-                        ? state.settings
-                        : Settings.defaults();
+            child: BlocBuilder<AuthBloc, AuthState>(
+              builder: (context, authState) {
+                final isAuthenticated = authState.isAuthenticated;
+                final activeName =
+                    authState.currentUser?.displayName ?? _currentDisplayName;
 
-                return CustomScrollView(
-                  slivers: [
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(22, 16, 22, 10),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              'Settings',
-                              style: AppTypography.headingLarge(fontSize: 25),
-                            ),
-                            OlivePillBadge(label: 'v${AppConfig.appVersion}'),
-                          ],
-                        ),
-                      ),
-                    ),
-                    SliverList(
-                      delegate: SliverChildListDelegate([
-                        // Profile Card
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 6, 18, 4),
-                          child: SageCard(
-                            padding: const EdgeInsets.all(18),
-                            onTap: _openEditProfile,
+                return BlocBuilder<SettingsBloc, SettingsState>(
+                  builder: (context, state) {
+                    final settings =
+                        (state is SettingsLoadSuccess)
+                            ? state.settings
+                            : (state is SettingsNotificationError)
+                            ? state.settings
+                            : Settings.defaults();
+
+                    return CustomScrollView(
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(22, 16, 22, 10),
                             child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Container(
-                                  width: 54,
-                                  height: 54,
-                                  decoration: BoxDecoration(
-                                    color: AppColors.olivePillFill,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: AppColors.olivePillBorder,
-                                      width: 1.4,
-                                    ),
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      (_currentDisplayName?.isNotEmpty == true
-                                              ? _currentDisplayName!
-                                              : 'C')
-                                          .characters
-                                          .first
-                                          .toUpperCase(),
-                                      style: GoogleFonts.manrope(
-                                        color: AppColors.primaryOlive,
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
+                                Text(
+                                  'Settings',
+                                  style: AppTypography.headingLarge(fontSize: 25),
                                 ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        _currentDisplayName ??
-                                            'Confident Creator',
-                                        style: AppTypography.sectionTitle(
-                                          fontSize: 16.5,
-                                        ),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        _currentProfile?.goal ??
-                                            'Tap to personalize your profile',
-                                        style: AppTypography.body(
-                                          fontSize: 12.5,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                TextButton.icon(
-                                  onPressed: _openEditProfile,
-                                  icon: Icon(Icons.edit_outlined, size: 16),
-                                  label: Text('Edit'),
-                                ),
+                                OlivePillBadge(label: 'v${AppConfig.appVersion}'),
                               ],
                             ),
                           ),
                         ),
+                        SliverList(
+                          delegate: SliverChildListDelegate([
+                            // Profile or Guest Sign-In Card
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(18, 6, 18, 4),
+                              child: isAuthenticated
+                                  ? SageCard(
+                                      padding: const EdgeInsets.all(18),
+                                      onTap: _openEditProfile,
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 54,
+                                            height: 54,
+                                            decoration: BoxDecoration(
+                                              color: AppColors.olivePillFill,
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color: AppColors.olivePillBorder,
+                                                width: 1.4,
+                                              ),
+                                            ),
+                                            child: Center(
+                                              child: Text(
+                                                (activeName?.isNotEmpty == true
+                                                        ? activeName!
+                                                        : 'C')
+                                                    .characters
+                                                    .first
+                                                    .toUpperCase(),
+                                                style: GoogleFonts.manrope(
+                                                  color: AppColors.primaryOlive,
+                                                  fontSize: 22,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 14),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  activeName ??
+                                                      'Confident Creator',
+                                                  style: AppTypography.sectionTitle(
+                                                    fontSize: 16.5,
+                                                  ),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  _currentProfile?.goal ??
+                                                      'Tap to personalize your profile',
+                                                  style: AppTypography.body(
+                                                    fontSize: 12.5,
+                                                  ),
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          TextButton.icon(
+                                            onPressed: _openEditProfile,
+                                            icon: const Icon(
+                                              Icons.edit_outlined,
+                                              size: 16,
+                                            ),
+                                            label: const Text('Edit'),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  : SageCard(
+                                      padding: const EdgeInsets.all(18),
+                                      borderColor: AppColors.olivePillBorder,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Container(
+                                                width: 48,
+                                                height: 48,
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.olivePillFill,
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: AppColors.olivePillBorder,
+                                                  ),
+                                                ),
+                                                child: Icon(
+                                                  Icons.person_outline_rounded,
+                                                  color: AppColors.primaryOlive,
+                                                  size: 24,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 14),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      'Guest Mode',
+                                                      style: AppTypography
+                                                          .sectionTitle(
+                                                            fontSize: 16.5,
+                                                          ),
+                                                    ),
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      'Sign in to sync scripts, unlock the 30-day plan & link Web Portal.',
+                                                      style: AppTypography.body(
+                                                        fontSize: 12.5,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 14),
+                                          ElevatedButton.icon(
+                                            onPressed: () {
+                                              AuthGateService
+                                                  .requireAuthentication(
+                                                context,
+                                                spec: AuthPromptSpec
+                                                    .syncCloudProgress(),
+                                                onAuthenticated: (_) {
+                                                  _loadProfile();
+                                                  _loadStorage();
+                                                },
+                                              );
+                                            },
+                                            icon: const Icon(
+                                              Icons.login_rounded,
+                                              size: 18,
+                                            ),
+                                            label: const Text(
+                                              'Sign In / Create Account',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                            ),
 
                         // Quick 2-column metric cards for Storage & Reminder
                         Padding(
@@ -566,7 +667,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               _SettingsTile(
                                 icon: Icons.qr_code_scanner_rounded,
                                 title: 'Web Login',
-                                subtitle: 'Scan QR to login on web portal',
+                                subtitle:
+                                    'Scan QR code at confidentcreator.app',
                                 onTap: _openQrScanner,
                               ),
                             ],
@@ -574,10 +676,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             _SettingsTile(
                               icon: Icons.help_outline_rounded,
                               title: 'Help Center',
-                              subtitle: 'Get help via email',
+                              subtitle:
+                                  'Email support, bug reports & suggestions',
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const HelpCenterScreen(),
+                                  ),
+                                );
+                              },
+                            ),
+                            const Divider(height: 1),
+                            _SettingsTile(
+                              icon: Icons.star_outline_rounded,
+                              title: 'Rate the App',
+                              subtitle: 'Enjoying the app? Leave us a rating',
                               onTap:
                                   () => _launchUrl(
-                                    'mailto:support@confidentcam.app?subject=Help%20Request',
+                                    HelpCenterScreen.resolveStoreUrl(),
                                   ),
                             ),
                             const Divider(height: 1),
@@ -603,40 +719,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ],
                         ),
 
-                        const SizedBox(height: 20),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          child: OutlinedButton.icon(
-                            onPressed: _logout,
-                            icon: Icon(
-                              Icons.logout_rounded,
-                              color: AppColors.error,
-                              size: 19,
-                            ),
-                            label: Text('Logout'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.error,
-                              side: BorderSide(
+                        if (isAuthenticated) ...[
+                          const SizedBox(height: 20),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                            child: OutlinedButton.icon(
+                              onPressed: _logout,
+                              icon: Icon(
+                                Icons.logout_rounded,
                                 color: AppColors.error,
-                                width: 1.3,
+                                size: 19,
+                              ),
+                              label: const Text('Logout'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.error,
+                                side: BorderSide(
+                                  color: AppColors.error,
+                                  width: 1.3,
+                                ),
                               ),
                             ),
                           ),
-                        ),
 
-                        // Danger Zone
-                        _SettingsSection(
-                          title: 'Danger Zone',
-                          children: [
-                            _SettingsTile(
-                              icon: Icons.delete_forever_outlined,
-                              title: 'Delete Account',
-                              subtitle: 'Permanently delete all your data',
-                              iconColor: AppColors.error,
-                              onTap: _deleteAccount,
-                            ),
-                          ],
-                        ),
+                          // Danger Zone
+                          _SettingsSection(
+                            title: 'Danger Zone',
+                            children: [
+                              _SettingsTile(
+                                icon: Icons.delete_forever_outlined,
+                                title: 'Delete Account',
+                                subtitle: 'Permanently delete all your data',
+                                iconColor: AppColors.error,
+                                onTap: _deleteAccount,
+                              ),
+                            ],
+                          ),
+                        ],
 
                         const SizedBox(height: 28),
                         Center(
@@ -654,7 +772,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 );
               },
-            ),
+            );
+          },
+        ),
           ),
         ),
       ),
@@ -687,24 +807,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _openQrScanner() {
-    Navigator.of(
+    AuthGateService.requireAuthentication(
       context,
-    ).push(MaterialPageRoute(builder: (_) => QrScannerScreen()));
+      spec: AuthPromptSpec.webPortalQrLogin(),
+      onAuthenticated: (_) {
+        if (!mounted) return;
+        Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const QrScannerScreen()));
+      },
+    );
   }
 
   Future<void> _launchUrl(String urlString) async {
     final uri = Uri.parse(urlString);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Could not open link'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-      }
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (launched) return;
+    } catch (_) {
+      // Fall through to snackbar error below.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Could not open link'),
+          backgroundColor: AppColors.error,
+        ),
+      );
     }
   }
 

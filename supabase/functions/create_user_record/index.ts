@@ -19,12 +19,26 @@ serve(async (req) => {
     try {
         // Get auth token from request
         const authHeader = req.headers.get('Authorization')
-        if (!authHeader) {
-            throw new Error('Missing Authorization header')
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return new Response(
+                JSON.stringify({ error: 'Unauthorized: missing Authorization header' }),
+                {
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    status: 401,
+                }
+            )
         }
 
-        // Parse request body
-        const { email, phone } = await req.json()
+        // Parse optional request body (phone fallback only; never trust body email over verified JWT)
+        let phone: string | null = null
+        try {
+            const parsed = await req.json()
+            if (typeof parsed?.phone === 'string' && parsed.phone.trim()) {
+                phone = parsed.phone.trim()
+            }
+        } catch {
+            // Empty body is fine
+        }
 
         // Create Supabase client with service role (admin privileges)
         const supabaseAdmin = createClient(
@@ -39,14 +53,20 @@ serve(async (req) => {
         )
 
         // Get user from JWT
-        const token = authHeader.replace('Bearer ', '')
+        const token = authHeader.slice('Bearer '.length).trim()
         const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token)
 
         if (userError || !user) {
-            throw new Error('Invalid token or user not found')
+            return new Response(
+                JSON.stringify({ error: 'Unauthorized: invalid or expired token' }),
+                {
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    status: 401,
+                }
+            )
         }
 
-        console.log(`Creating user record for: ${user.id}, email: ${email}`)
+        console.log(`Ensuring user record for: ${user.id}`)
 
         // Check if user already exists
         const { data: existingUser } = await supabaseAdmin
@@ -72,13 +92,13 @@ serve(async (req) => {
             )
         }
 
-        // Insert new user record
+        // Insert new user record using verified identity fields from Supabase Auth
         const { data: newUser, error: insertError } = await supabaseAdmin
             .from('users')
             .insert({
                 id: user.id,
-                email: email || user.email,
-                phone: phone || null,
+                email: user.email || null,
+                phone: user.phone || phone || null,
                 created_at: new Date().toISOString(),
                 updated_at: new Date().toISOString(),
             })

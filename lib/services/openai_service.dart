@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/config/prompt_config.dart';
+import '../core/error/exceptions.dart' as app;
 import '../core/network/network_helper.dart';
+import '../core/network/supabase_request_guard.dart';
 import '../core/utils/logger.dart';
 
 /// Service for generating personalized 30-day challenge & warmup scripts via
@@ -11,11 +13,14 @@ import '../core/utils/logger.dart';
 /// all 12 database languages, zero OpenAI keys in client builds).
 class OpenAiService {
   final SupabaseClient? _client;
+  final SupabaseRequestGuard? _guard;
 
   static const String _functionName = 'generate-script';
   static const Duration _edgeTimeout = Duration(seconds: 50);
 
-  OpenAiService({SupabaseClient? client}) : _client = client;
+  OpenAiService({SupabaseClient? client, SupabaseRequestGuard? guard})
+      : _client = client,
+        _guard = guard;
 
   SupabaseClient get _supabase => _client ?? Supabase.instance.client;
 
@@ -217,10 +222,16 @@ class OpenAiService {
   Future<Map<String, dynamic>> _invokeEdge(Map<String, dynamic> body) async {
     return NetworkHelper.withRetryAndTimeout(
       () async {
-        final response = await _supabase.functions.invoke(
-          _functionName,
-          body: body,
-        );
+        final response = _guard != null
+            ? await _guard.invokeProtectedFunction(
+                _functionName,
+                body: body,
+                timeout: _edgeTimeout,
+              )
+            : await _supabase.functions.invoke(
+                _functionName,
+                body: body,
+              );
 
         final status = response.status;
         final payload = response.data;
@@ -230,7 +241,16 @@ class OpenAiService {
               payload is Map && payload['error'] != null
                   ? payload['error'].toString()
                   : 'Script service error (HTTP $status)';
-          if (status == 429 || status >= 500) {
+          if (status == 401) {
+            throw const app.SessionExpiredException();
+          }
+          if (status == 403) {
+            throw app.AuthorizationException(message: errMsg);
+          }
+          if (status == 429) {
+            throw app.RateLimitException(message: errMsg);
+          }
+          if (status >= 500) {
             // Prefix with retryable marker for NetworkHelper
             throw TimeoutException('Transient upstream error ($status): $errMsg');
           }

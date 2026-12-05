@@ -97,3 +97,42 @@ class ValidationException extends AppException {
     super.originalError,
   });
 }
+
+/// Thrown locally when a guest attempts a `userRequired` API call.
+class UnauthenticatedException extends AppException {
+  const UnauthenticatedException({
+    super.message = 'Authentication is required for this action.',
+    super.code = 'auth/unauthenticated',
+    super.originalError,
+  });
+}
+
+/// Thrown when HTTP 401 occurs and a single-flight session refresh fails.
+class SessionExpiredException extends AppException {
+  const SessionExpiredException({
+    super.message = 'Your session has expired. Please sign in again.',
+    super.code = 'auth/session-expired',
+    super.originalError,
+  });
+}
+
+/// Thrown on HTTP 403 / RLS permission denial (distinct from 401).
+class AuthorizationException extends AppException {
+  const AuthorizationException({
+    super.message = 'Access denied.',
+    super.code = 'auth/forbidden',
+    super.originalError,
+  });
+}
+
+/// Thrown on HTTP 429 rate-limit responses.
+class RateLimitException extends AppException {
+  final int? retryAfterSeconds;
+
+  const RateLimitException({
+    super.message = 'Too many requests. Please wait a moment and try again.',
+    super.code = 'rate_limited',
+    super.originalError,
+    this.retryAfterSeconds,
+  });
+}

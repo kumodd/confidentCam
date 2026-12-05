@@ -4,13 +4,17 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/config/remote_config_service.dart';
+import '../../../core/constants/app_constants.dart';
 import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/daily_completion.dart';
 import '../../../domain/entities/user_progress.dart';
+import '../../../services/auth_gate_service.dart';
+import '../../bloc/auth/auth_bloc.dart';
 import '../../bloc/progress/progress_bloc.dart';
 import '../../bloc/warmup/warmup_bloc.dart';
 import '../../bloc/warmup/warmup_event.dart';
+import '../beginner_challenge/widgets/beginner_challenge_card.dart';
 import '../warmup/warmup_overview_screen.dart';
 import 'day_challenge_overview_screen.dart';
 import 'day_details_screen.dart';
@@ -59,10 +63,15 @@ class DayListScreen extends StatelessWidget {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        '$totalDays-Day Challenge',
-                        style: AppTypography.headingLarge(fontSize: 25),
+                      Expanded(
+                        child: Text(
+                          '$totalDays-Day Challenge',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.headingLarge(fontSize: 24),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       OlivePillBadge(
                         label: 'Daily Grid',
                         icon: Icons.calendar_today_outlined,
@@ -78,10 +87,34 @@ class DayListScreen extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
                   child: BlocBuilder<ProgressBloc, ProgressState>(
                     builder: (context, state) {
+                      final isGuest =
+                          !context.watch<AuthBloc>().state.isAuthenticated ||
+                          userId == AppConstants.guestScopeId;
                       final progress =
                           state is ProgressLoadSuccess ? state.progress : null;
                       final completed = progress?.currentDay ?? 0;
                       final warmupsDone = progress?.warmupsComplete ?? false;
+
+                      if (isGuest) {
+                        final doneCount = progress?.warmupsCompleted ?? 0;
+                        return SageStatusCard(
+                          title: warmupsDone
+                              ? 'Sign In to Unlock Day 1'
+                              : 'Complete Warmups ($doneCount/$totalWarmups)',
+                          subtitle: warmupsDone
+                              ? 'Your warmups are done! Sign in to generate your personalized $totalDays-day AI script plan.'
+                              : 'Practice $totalWarmups free warmups first, then sign in to unlock the full $totalDays-day challenge.',
+                          actionLabel: warmupsDone ? 'Sign In' : 'Warmups',
+                          onActionTap: () {
+                            BeginnerChallengeCard.launchFlow(
+                              context,
+                              userId: AppConstants.guestScopeId,
+                              onChallengeStarted: () => _refreshState(context),
+                            );
+                          },
+                        );
+                      }
+
                       return SageStatusCard(
                         title:
                             warmupsDone
@@ -191,6 +224,24 @@ class DayListScreen extends StatelessWidget {
   }
 
   void _openDay(BuildContext context, int day, UserProgress? progress) {
+    final authState = context.read<AuthBloc>().state;
+    if (!authState.isAuthenticated || userId == AppConstants.guestScopeId) {
+      AuthGateService.requireAuthentication(
+        context,
+        spec: AuthPromptSpec.unlock30DayChallenge(),
+        onAuthenticated: (user) async {
+          if (!context.mounted) return;
+          await BeginnerChallengeCard.launchFlow(
+            context,
+            userId: user.id,
+            userName: user.displayName,
+            onChallengeStarted: () => _refreshState(context),
+          );
+        },
+      );
+      return;
+    }
+
     if (progress == null) {
       _refreshState(context);
       return;

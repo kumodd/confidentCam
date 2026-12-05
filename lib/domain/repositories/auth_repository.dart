@@ -56,4 +56,8 @@ abstract class AuthRepository {
 
   /// Get current user ID if logged in.
   String? get currentUserId;
+
+  /// True if the last restored session came from offline cache and needs
+  /// online revalidation once connectivity returns.
+  bool get isOfflineCachedSession;
 }

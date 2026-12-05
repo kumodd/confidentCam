@@ -37,6 +37,6 @@ abstract class ProgressRepository {
   /// Update streak (called daily).
   Future<Either<Failure, UserProgress>> updateStreak(String userId);
 
-  /// Sync offline progress to server.
-  Future<Either<Failure, void>> syncOfflineProgress();
+  /// Sync offline progress to server for an authenticated [userId].
+  Future<Either<Failure, void>> syncOfflineProgress({String? userId});
 }

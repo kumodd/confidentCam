@@ -2,42 +2,60 @@ import 'dart:convert';
 
 import 'package:hive_flutter/hive_flutter.dart';
 
+import '../../../core/constants/app_constants.dart';
 import '../../../core/error/exceptions.dart';
 import '../../../core/utils/logger.dart';
 
-/// Local data source for progress using Hive.
+/// Local data source for progress using Hive, strictly namespaced per
+/// `scopeId` (`'guest'` or authenticated `userId`) to prevent cross-account
+/// progress or offline-queue leakage.
 abstract class HiveProgressDataSource {
-  /// Get cached progress.
-  Future<Map<String, dynamic>?> getProgress();
+  /// Get cached progress for [scopeId].
+  Future<Map<String, dynamic>?> getProgress([
+    String scopeId = AppConstants.guestScopeId,
+  ]);
 
-  /// Cache progress.
-  Future<void> cacheProgress(Map<String, dynamic> data);
+  /// Cache progress for [scopeId].
+  Future<void> cacheProgress(
+    Map<String, dynamic> data, {
+    String scopeId = AppConstants.guestScopeId,
+  });
 
-  /// Clear cached progress.
-  Future<void> clearProgress();
+  /// Clear cached progress for [scopeId].
+  Future<void> clearProgress([String scopeId = AppConstants.guestScopeId]);
 
-  /// Add to offline queue.
-  Future<void> addToOfflineQueue(Map<String, dynamic> action);
+  /// Add action to [scopeId]'s offline sync queue.
+  Future<void> addToOfflineQueue(
+    Map<String, dynamic> action, {
+    String scopeId = AppConstants.guestScopeId,
+  });
 
-  /// Get offline queue.
-  Future<List<Map<String, dynamic>>> getOfflineQueue();
+  /// Get [scopeId]'s offline sync queue.
+  Future<List<Map<String, dynamic>>> getOfflineQueue([
+    String scopeId = AppConstants.guestScopeId,
+  ]);
 
-  /// Clear offline queue.
-  Future<void> clearOfflineQueue();
+  /// Clear [scopeId]'s offline sync queue.
+  Future<void> clearOfflineQueue([String scopeId = AppConstants.guestScopeId]);
 }
 
 class HiveProgressDataSourceImpl implements HiveProgressDataSource {
   final Box progressBox;
 
-  static const String _progressKey = 'cached_progress';
-  static const String _offlineQueueKey = 'offline_queue';
-
   HiveProgressDataSourceImpl({required this.progressBox});
 
+  String _progressKey(String scopeId) =>
+      '${scopeId.isEmpty ? AppConstants.guestScopeId : scopeId}_progress';
+
+  String _offlineQueueKey(String scopeId) =>
+      '${scopeId.isEmpty ? AppConstants.guestScopeId : scopeId}_offline_queue';
+
   @override
-  Future<Map<String, dynamic>?> getProgress() async {
+  Future<Map<String, dynamic>?> getProgress([
+    String scopeId = AppConstants.guestScopeId,
+  ]) async {
     try {
-      final cached = progressBox.get(_progressKey);
+      final cached = progressBox.get(_progressKey(scopeId));
       if (cached == null) return null;
 
       if (cached is String) {
@@ -48,16 +66,19 @@ class HiveProgressDataSourceImpl implements HiveProgressDataSource {
 
       return null;
     } catch (e) {
-      logger.e('Error getting cached progress', e);
+      logger.e('Error getting cached progress for scope $scopeId', e);
       return null;
     }
   }
 
   @override
-  Future<void> cacheProgress(Map<String, dynamic> data) async {
+  Future<void> cacheProgress(
+    Map<String, dynamic> data, {
+    String scopeId = AppConstants.guestScopeId,
+  }) async {
     try {
-      logger.d('Caching progress');
-      await progressBox.put(_progressKey, jsonEncode(data));
+      logger.d('Caching progress for scope $scopeId');
+      await progressBox.put(_progressKey(scopeId), jsonEncode(data));
     } catch (e) {
       logger.e('Error caching progress', e);
       throw CacheException(
@@ -68,30 +89,37 @@ class HiveProgressDataSourceImpl implements HiveProgressDataSource {
   }
 
   @override
-  Future<void> clearProgress() async {
+  Future<void> clearProgress([
+    String scopeId = AppConstants.guestScopeId,
+  ]) async {
     try {
-      await progressBox.delete(_progressKey);
+      await progressBox.delete(_progressKey(scopeId));
     } catch (e) {
       logger.e('Error clearing progress', e);
     }
   }
 
   @override
-  Future<void> addToOfflineQueue(Map<String, dynamic> action) async {
+  Future<void> addToOfflineQueue(
+    Map<String, dynamic> action, {
+    String scopeId = AppConstants.guestScopeId,
+  }) async {
     try {
-      final queue = await getOfflineQueue();
+      final queue = await getOfflineQueue(scopeId);
       queue.add({...action, 'timestamp': DateTime.now().toIso8601String()});
-      await progressBox.put(_offlineQueueKey, jsonEncode(queue));
-      logger.d('Added action to offline queue');
+      await progressBox.put(_offlineQueueKey(scopeId), jsonEncode(queue));
+      logger.d('Added action to offline queue for scope $scopeId');
     } catch (e) {
       logger.e('Error adding to offline queue', e);
     }
   }
 
   @override
-  Future<List<Map<String, dynamic>>> getOfflineQueue() async {
+  Future<List<Map<String, dynamic>>> getOfflineQueue([
+    String scopeId = AppConstants.guestScopeId,
+  ]) async {
     try {
-      final cached = progressBox.get(_offlineQueueKey);
+      final cached = progressBox.get(_offlineQueueKey(scopeId));
       if (cached == null) return [];
 
       final decoded = jsonDecode(cached as String);
@@ -99,15 +127,17 @@ class HiveProgressDataSourceImpl implements HiveProgressDataSource {
         (decoded as List).map((e) => Map<String, dynamic>.from(e)),
       );
     } catch (e) {
-      logger.e('Error getting offline queue', e);
+      logger.e('Error getting offline queue for scope $scopeId', e);
       return [];
     }
   }
 
   @override
-  Future<void> clearOfflineQueue() async {
+  Future<void> clearOfflineQueue([
+    String scopeId = AppConstants.guestScopeId,
+  ]) async {
     try {
-      await progressBox.delete(_offlineQueueKey);
+      await progressBox.delete(_offlineQueueKey(scopeId));
     } catch (e) {
       logger.e('Error clearing offline queue', e);
     }

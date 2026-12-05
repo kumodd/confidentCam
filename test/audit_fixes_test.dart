@@ -66,6 +66,9 @@ class _StubAuthRepository implements AuthRepository {
 
   @override
   String? get currentUserId => 'user-1';
+
+  @override
+  bool get isOfflineCachedSession => false;
 }
 
 void main() {

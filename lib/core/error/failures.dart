@@ -169,3 +169,45 @@ class ValidationFailure extends Failure {
     super.code = 'validation_error',
   });
 }
+
+/// Returned locally when a Guest user attempts a user-specific operation
+/// without making an unnecessary network request.
+class UnauthenticatedFailure extends Failure {
+  const UnauthenticatedFailure({
+    super.message = 'Please sign in to continue.',
+    super.code = 'auth/unauthenticated',
+  });
+}
+
+/// Returned when an authenticated user's access token expired and
+/// token refresh failed (HTTP 401). Distinct from [AuthorizationFailure] (403).
+class AuthenticationExpiredFailure extends Failure {
+  const AuthenticationExpiredFailure({
+    super.message = 'Your session has expired. Please sign in again.',
+    super.code = 'auth/session-expired',
+  });
+}
+
+/// Returned when the server rejects an authenticated request due to
+/// insufficient permissions / RLS denial (HTTP 403 / Postgres 42501).
+/// Must NEVER trigger session expiration or logout.
+class AuthorizationFailure extends Failure {
+  const AuthorizationFailure({
+    super.message = 'You do not have permission to perform this action.',
+    super.code = 'auth/forbidden',
+  });
+}
+
+/// Returned when a rate-limited endpoint rejects a request (HTTP 429).
+class RateLimitFailure extends Failure {
+  final int? retryAfterSeconds;
+
+  const RateLimitFailure({
+    super.message = 'Too many requests. Please wait a moment and try again.',
+    super.code = 'rate_limited',
+    this.retryAfterSeconds,
+  });
+
+  @override
+  List<Object?> get props => [message, code, retryAfterSeconds];
+}

@@ -1,28 +1,45 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/network/supabase_request_guard.dart';
 import '../../../core/utils/logger.dart';
 import '../../../domain/entities/content_script.dart';
 
-/// Supabase data source for content creator scripts.
-/// Stores scripts in a dedicated 'content_scripts' table.
+/// Supabase data source for content creator scripts (USER_SPECIFIC).
+/// Stores scripts in the 'content_scripts' table.
 class SupabaseContentScriptsDataSource {
   final SupabaseClient _client;
-  
+  final SupabaseRequestGuard? _guard;
+
   static const String _tableName = 'content_scripts';
 
-  SupabaseContentScriptsDataSource({SupabaseClient? client})
-      : _client = client ?? Supabase.instance.client;
+  SupabaseContentScriptsDataSource({
+    SupabaseClient? client,
+    SupabaseRequestGuard? guard,
+  })  : _client = client ?? Supabase.instance.client,
+        _guard = guard;
+
+  Future<T> _runProtected<T>(Future<T> Function(SupabaseClient c) op) {
+    if (_guard != null) {
+      return _guard.execute<T>(
+        policy: ApiAuthPolicy.userRequired,
+        operation: op,
+      );
+    }
+    return op(_client);
+  }
 
   /// Get all content scripts for a user.
   Future<List<ContentScript>> getScripts(String userId) async {
     try {
       logger.d('Fetching content scripts from Supabase for user: $userId');
 
-      final response = await _client
-          .from(_tableName)
-          .select()
-          .eq('user_id', userId)
-          .order('created_at', ascending: false);
+      final response = await _runProtected(
+        (c) => c
+            .from(_tableName)
+            .select()
+            .eq('user_id', userId)
+            .order('created_at', ascending: false),
+      );
 
       final scripts = (response as List)
           .map((json) => _fromSupabaseJson(json as Map<String, dynamic>))
@@ -39,11 +56,9 @@ class SupabaseContentScriptsDataSource {
   /// Get a specific script by ID.
   Future<ContentScript?> getScriptById(String scriptId) async {
     try {
-      final response = await _client
-          .from(_tableName)
-          .select()
-          .eq('id', scriptId)
-          .maybeSingle();
+      final response = await _runProtected(
+        (c) => c.from(_tableName).select().eq('id', scriptId).maybeSingle(),
+      );
 
       if (response == null) return null;
       return _fromSupabaseJson(response);
@@ -59,12 +74,10 @@ class SupabaseContentScriptsDataSource {
       logger.d('Saving content script to Supabase: ${script.id}');
 
       final data = _toSupabaseJson(script);
-      
-      final response = await _client
-          .from(_tableName)
-          .upsert(data)
-          .select()
-          .single();
+
+      final response = await _runProtected(
+        (c) => c.from(_tableName).upsert(data).select().single(),
+      );
 
       logger.i('Script saved successfully: ${script.id}');
       return _fromSupabaseJson(response);
@@ -79,7 +92,9 @@ class SupabaseContentScriptsDataSource {
     try {
       logger.d('Deleting content script: $scriptId');
 
-      await _client.from(_tableName).delete().eq('id', scriptId);
+      await _runProtected(
+        (c) => c.from(_tableName).delete().eq('id', scriptId),
+      );
 
       logger.i('Script deleted successfully: $scriptId');
     } catch (e) {
@@ -91,10 +106,12 @@ class SupabaseContentScriptsDataSource {
   /// Mark a script as recorded.
   Future<void> markAsRecorded(String scriptId) async {
     try {
-      await _client.from(_tableName).update({
-        'is_recorded': true,
-        'updated_at': DateTime.now().toIso8601String(),
-      }).eq('id', scriptId);
+      await _runProtected(
+        (c) => c.from(_tableName).update({
+          'is_recorded': true,
+          'updated_at': DateTime.now().toIso8601String(),
+        }).eq('id', scriptId),
+      );
 
       logger.i('Script marked as recorded: $scriptId');
     } catch (e) {
@@ -106,7 +123,9 @@ class SupabaseContentScriptsDataSource {
   /// Clear all scripts for a user.
   Future<void> clearUserScripts(String userId) async {
     try {
-      await _client.from(_tableName).delete().eq('user_id', userId);
+      await _runProtected(
+        (c) => c.from(_tableName).delete().eq('user_id', userId),
+      );
       logger.i('Cleared all scripts for user: $userId');
     } catch (e) {
       logger.e('Error clearing user scripts', e);

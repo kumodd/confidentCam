@@ -285,9 +285,39 @@ serve(async (req) => {
 
     try {
         const authHeader = req.headers.get('Authorization')
-        if (!authHeader) {
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
             return new Response(
-                JSON.stringify({ error: 'Unauthorized' }),
+                JSON.stringify({ error: 'Unauthorized: valid user session required.' }),
+                { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+        }
+
+        const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
+        const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+        if (!supabaseUrl || !supabaseServiceKey) {
+            return new Response(
+                JSON.stringify({ error: 'Server configuration error.' }),
+                { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+        }
+
+        const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
+            auth: { autoRefreshToken: false, persistSession: false },
+        })
+
+        // Cryptographically verify the caller's Supabase user JWT (rejects anon keys & forged tokens)
+        const token = authHeader.slice('Bearer '.length).trim()
+        if (!token) {
+            return new Response(
+                JSON.stringify({ error: 'Unauthorized: missing bearer token.' }),
+                { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+        }
+
+        const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
+        if (authError || !user) {
+            return new Response(
+                JSON.stringify({ error: 'Unauthorized: invalid or expired session.' }),
                 { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
             )
         }
@@ -308,6 +338,40 @@ serve(async (req) => {
                 JSON.stringify({ error: validationError }),
                 { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
             )
+        }
+
+        // Per-user rate limiting (checked after request validation so malformed requests don't burn quota)
+        try {
+            const hourlyLimit = Number(Deno.env.get('AI_HOURLY_RATE_LIMIT') ?? 40)
+            const dailyLimit = Number(Deno.env.get('AI_DAILY_RATE_LIMIT') ?? 150)
+            const { data: limitRows, error: limitError } = await supabaseAdmin.rpc(
+                'consume_ai_rate_limit',
+                {
+                    p_user_id: user.id,
+                    p_hourly_limit: Number.isFinite(hourlyLimit) ? hourlyLimit : 40,
+                    p_daily_limit: Number.isFinite(dailyLimit) ? dailyLimit : 150,
+                },
+            )
+            const limitResult = Array.isArray(limitRows) ? limitRows[0] : limitRows
+            if (!limitError && limitResult && limitResult.allowed === false) {
+                const retryAfter = Number(limitResult.retry_after_seconds ?? 60)
+                return new Response(
+                    JSON.stringify({
+                        error: 'Rate limit exceeded. Please try again later.',
+                        retryAfterSeconds: retryAfter,
+                    }),
+                    {
+                        status: 429,
+                        headers: {
+                            ...corsHeaders,
+                            'Content-Type': 'application/json',
+                            'Retry-After': String(retryAfter),
+                        },
+                    }
+                )
+            }
+        } catch (rateErr) {
+            console.warn('Rate limit RPC check skipped:', rateErr instanceof Error ? rateErr.message : rateErr)
         }
 
         const apiKeys = await getCandidateApiKeys()

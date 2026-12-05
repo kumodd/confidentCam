@@ -18,8 +18,14 @@ serve(async (req) => {
     try {
         // Get auth token from request
         const authHeader = req.headers.get('Authorization')
-        if (!authHeader) {
-            throw new Error('Missing Authorization header')
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return new Response(
+                JSON.stringify({ error: 'Unauthorized: missing Authorization header' }),
+                {
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    status: 401,
+                }
+            )
         }
 
         // Create Supabase client with service role (admin privileges)
@@ -35,17 +41,24 @@ serve(async (req) => {
         )
 
         // Get user from JWT
-        const token = authHeader.replace('Bearer ', '')
+        const token = authHeader.slice('Bearer '.length).trim()
         const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token)
 
         if (userError || !user) {
-            throw new Error('Invalid token or user not found')
+            return new Response(
+                JSON.stringify({ error: 'Unauthorized: invalid or expired token' }),
+                {
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    status: 401,
+                }
+            )
         }
 
         console.log(`Deleting account for user: ${user.id}`)
 
         // Delete user-owned rows across tables without CASCADE FK (e.g., content_scripts has text user_id)
         const ownedTables = [
+            'ai_rate_limits',
             'content_scripts',
             'ai_feedback',
             'achievements',

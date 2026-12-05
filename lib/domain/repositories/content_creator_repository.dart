@@ -8,14 +8,20 @@ abstract class ContentCreatorRepository {
   /// Get all content scripts for a user (remote with offline cache fallback).
   Future<Either<Failure, List<ContentScript>>> getScripts(String userId);
 
-  /// Get a specific script by ID.
-  Future<Either<Failure, ContentScript?>> getScriptById(String scriptId);
+  /// Get a specific script by ID within [scopeId].
+  Future<Either<Failure, ContentScript?>> getScriptById(
+    String scriptId, {
+    String? scopeId,
+  });
 
   /// Save a new script or update existing one.
   Future<Either<Failure, ContentScript>> saveScript(ContentScript script);
 
-  /// Delete a script by ID.
-  Future<Either<Failure, void>> deleteScript(String scriptId);
+  /// Delete a script by ID within [scopeId].
+  Future<Either<Failure, void>> deleteScript(
+    String scriptId, {
+    String? scopeId,
+  });
 
   /// Generate a new script via the Supabase `generate-script` Edge Function.
   Future<Either<Failure, ContentScript>> generateScript({
@@ -52,8 +58,11 @@ abstract class ContentCreatorRepository {
     String? platformHint,
   });
 
-  /// Mark a script as recorded.
-  Future<Either<Failure, void>> markAsRecorded(String scriptId);
+  /// Mark a script as recorded within [scopeId].
+  Future<Either<Failure, void>> markAsRecorded(
+    String scriptId, {
+    String? scopeId,
+  });
 
   /// Get videos recorded for content creator (filtered by 'content' type).
   Future<Either<Failure, List<String>>> getContentVideoPaths(String userId);

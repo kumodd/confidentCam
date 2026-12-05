@@ -173,6 +173,9 @@ class _FakeAuthRepository implements AuthRepository {
   String? get currentUserId => null;
 
   @override
+  bool get isOfflineCachedSession => false;
+
+  @override
   Future<Either<failures.Failure, void>> sendEmailOtp(String email) async =>
       const Right(null);
 

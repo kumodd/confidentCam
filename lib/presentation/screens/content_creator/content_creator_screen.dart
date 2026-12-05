@@ -5,6 +5,8 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../services/recording_audio_service.dart';
+import '../../bloc/auth/auth_bloc.dart';
+import '../../bloc/auth/auth_state.dart';
 import '../../bloc/content_creator/content_creator_bloc.dart';
 import '../../bloc/content_creator/content_creator_event.dart';
 import '../../bloc/content_creator/content_creator_state.dart';
@@ -91,68 +93,93 @@ class _ContentCreatorScreenState extends State<ContentCreatorScreen>
 
   @override
   Widget build(BuildContext context) {
+    final initialScope = context.read<AuthBloc>().state.activeScopeId;
     return BlocProvider(
-      create: (_) => sl<ContentCreatorBloc>()..add(LoadScripts(widget.userId)),
+      create: (_) => sl<ContentCreatorBloc>()..add(LoadScripts(initialScope)),
       child: BlocProvider.value(
         value: context.read<SettingsBloc>(),
-        child: ContentCreatorTabController(
-          tabController: _tabController,
-          isRecordingNotifier: _isRecordingNotifier,
-          child: ValueListenableBuilder<bool>(
-            valueListenable: _isRecordingNotifier,
-            builder: (context, isRecording, child) {
-              // Use the entire edge-to-edge display on the Record tab (both pre-record
-              // and while recording) so it feels like a native camera app with
-              // 100% consistent framing before and during capture.
-              final isFullScreenCamera =
-                  isRecording || _tabController.index == 2;
+        child: BlocListener<AuthBloc, AuthState>(
+          listenWhen: (prev, curr) =>
+              prev.activeScopeId != curr.activeScopeId &&
+              (curr is AuthSuccess || curr is AuthGuest),
+          listener: (context, authState) {
+            final ccState = context.read<ContentCreatorBloc>().state;
+            // Don't interrupt an in-flight contextual AI generation!
+            if (ccState is! ScriptGenerating &&
+                ccState is! IdeaEnhancing &&
+                ccState is! ScriptRefining) {
+              context
+                  .read<ContentCreatorBloc>()
+                  .add(LoadScripts(authState.activeScopeId));
+            }
+          },
+          child: BlocBuilder<AuthBloc, AuthState>(
+            buildWhen: (prev, curr) => prev.activeScopeId != curr.activeScopeId,
+            builder: (context, authState) {
+              final activeUserId = authState.activeScopeId;
+              return ContentCreatorTabController(
+                tabController: _tabController,
+                isRecordingNotifier: _isRecordingNotifier,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _isRecordingNotifier,
+                  builder: (context, isRecording, child) {
+                    // Use the entire edge-to-edge display on the Record tab (both pre-record
+                    // and while recording) so it feels like a native camera app with
+                    // 100% consistent framing before and during capture.
+                    final isFullScreenCamera =
+                        isRecording || _tabController.index == 2;
 
-              return PopScope(
-                canPop: !isFullScreenCamera,
-                onPopInvokedWithResult: (didPop, _) {
-                  if (didPop) return;
-                  if (!isRecording && _tabController.index == 2) {
-                    _tabController.animateTo(1);
-                  }
-                },
-                child: Scaffold(
-                  backgroundColor:
-                      isFullScreenCamera ? Colors.black : AppColors.background,
-                  resizeToAvoidBottomInset: _tabController.index == 0,
-                  body: SafeArea(
-                    top: !isFullScreenCamera,
-                    bottom: !isFullScreenCamera,
-                    left: !isFullScreenCamera,
-                    right: !isFullScreenCamera,
-                    child: Column(
-                      children: [
-                        if (!isFullScreenCamera) _buildHeader(context),
-                        if (!isFullScreenCamera) _buildTabBar(),
-                        Expanded(
-                          child: BlocBuilder<
-                            ContentCreatorBloc,
-                            ContentCreatorState
-                          >(
-                            builder: (context, state) {
-                              return TabBarView(
-                                controller: _tabController,
-                                physics:
-                                    isFullScreenCamera
-                                        ? const NeverScrollableScrollPhysics()
-                                        : const ScrollPhysics(),
-                                children: [
-                                  ScriptGeneratorTab(userId: widget.userId),
-                                  MyScriptsTab(userId: widget.userId),
-                                  RecordTab(userId: widget.userId),
-                                  MyVideosTab(userId: widget.userId),
-                                ],
-                              );
-                            },
+                    return PopScope(
+                      canPop: !isFullScreenCamera,
+                      onPopInvokedWithResult: (didPop, _) {
+                        if (didPop) return;
+                        if (!isRecording && _tabController.index == 2) {
+                          _tabController.animateTo(1);
+                        }
+                      },
+                      child: Scaffold(
+                        backgroundColor: isFullScreenCamera
+                            ? Colors.black
+                            : AppColors.background,
+                        resizeToAvoidBottomInset: _tabController.index == 0,
+                        body: SafeArea(
+                          top: !isFullScreenCamera,
+                          bottom: !isFullScreenCamera,
+                          left: !isFullScreenCamera,
+                          right: !isFullScreenCamera,
+                          child: Column(
+                            children: [
+                              if (!isFullScreenCamera) _buildHeader(context),
+                              if (!isFullScreenCamera) _buildTabBar(),
+                              Expanded(
+                                child: BlocBuilder<
+                                  ContentCreatorBloc,
+                                  ContentCreatorState
+                                >(
+                                  builder: (context, state) {
+                                    return TabBarView(
+                                      controller: _tabController,
+                                      physics: isFullScreenCamera
+                                          ? const NeverScrollableScrollPhysics()
+                                          : const ScrollPhysics(),
+                                      children: [
+                                        ScriptGeneratorTab(
+                                          userId: activeUserId,
+                                        ),
+                                        MyScriptsTab(userId: activeUserId),
+                                        RecordTab(userId: activeUserId),
+                                        MyVideosTab(userId: activeUserId),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  },
                 ),
               );
             },

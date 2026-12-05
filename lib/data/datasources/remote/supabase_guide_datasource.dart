@@ -1,22 +1,39 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/network/supabase_request_guard.dart';
 import '../../../domain/entities/guide_chapter.dart';
 
 class SupabaseGuideDatasource {
   final SupabaseClient _supabaseClient;
+  final SupabaseRequestGuard? _guard;
   bool _useFallback = false;
 
-  SupabaseGuideDatasource(this._supabaseClient);
+  SupabaseGuideDatasource(this._supabaseClient, {SupabaseRequestGuard? guard})
+      : _guard = guard;
 
   Future<List<GuideChapter>> getGuideChapters() async {
     if (_useFallback) return _getFallbackGuides();
 
     try {
-      final response = await _supabaseClient
-          .from('guides')
-          .select()
-          .eq('is_active', true)
-          .order('order_index', ascending: true);
-      
+      final response = _guard != null
+          ? await _guard.execute<dynamic>(
+              policy: ApiAuthPolicy.public,
+              publicOperation: (anonRest) => anonRest
+                  .from('guides')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index', ascending: true),
+              operation: (client) => client
+                  .from('guides')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index', ascending: true),
+            )
+          : await _supabaseClient
+              .from('guides')
+              .select()
+              .eq('is_active', true)
+              .order('order_index', ascending: true);
+
       final List<dynamic> data = response as List<dynamic>;
       if (data.isEmpty) {
         return _getFallbackGuides();

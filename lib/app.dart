@@ -6,25 +6,30 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_easyloading/flutter_easyloading.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'core/auth/auth_status.dart';
 import 'core/config/app_config.dart';
 import 'core/config/remote_config_service.dart';
 import 'core/constants/app_constants.dart';
 import 'core/di/injection_container.dart';
 import 'core/theme/app_theme.dart';
 import 'data/datasources/local/hive_settings_datasource.dart';
+import 'domain/repositories/progress_repository.dart';
 import 'presentation/bloc/auth/auth_bloc.dart';
+import 'presentation/bloc/auth/auth_event.dart';
 import 'presentation/bloc/auth/auth_state.dart';
+import 'presentation/bloc/daily_challenge/daily_challenge_bloc.dart';
+import 'presentation/bloc/daily_challenge/daily_challenge_event.dart';
 import 'presentation/bloc/network/network_bloc.dart';
 import 'presentation/bloc/progress/progress_bloc.dart';
-import 'presentation/bloc/settings/settings_bloc.dart';
 import 'presentation/bloc/warmup/warmup_bloc.dart';
 import 'presentation/bloc/warmup/warmup_event.dart';
-import 'presentation/screens/auth/login_screen.dart';
 import 'presentation/screens/onboarding/app_intro_onboarding_screen.dart';
-import 'presentation/screens/splash/splash_screen.dart';
 import 'presentation/screens/progress/dashboard_screen.dart';
+import 'presentation/screens/splash/splash_screen.dart';
 import 'presentation/widgets/common/network_status_banner.dart';
+import 'services/auth_gate_service.dart';
 import 'services/in_app_update_service.dart';
+import 'services/video_storage_service.dart';
 
 class App extends StatefulWidget {
   const App({super.key});
@@ -140,7 +145,13 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   }
 }
 
-/// Wrapper widget to handle first-time 5-screen onboarding tour, auth state, and network status.
+/// Guest-First root wrapper:
+/// - Launches into [DashboardScreen] in `GUEST` mode when no session exists.
+/// - Never forces a mandatory [LoginScreen] wall.
+/// - Synchronizes [VideoStorageService] scope, resets user-scoped BLoCs on
+///   logout, revalidates offline sessions and flushes authenticated offline
+///   queues when connectivity returns, and displays non-blocking session-expired
+///   and update banners.
 class _AuthWrapper extends StatefulWidget {
   const _AuthWrapper({super.key});
 
@@ -181,6 +192,35 @@ class _AuthWrapperState extends State<_AuthWrapper> {
     }
   }
 
+  void _syncScopeAndBlocs(BuildContext context, AuthState state) {
+    // Keep private local video folder strictly scoped to active user or guest.
+    if (sl.isRegistered<VideoStorageService>() &&
+        state.status != AuthStatus.initializing &&
+        state.status != AuthStatus.loggingOut) {
+      sl<VideoStorageService>().setActiveScope(state.activeScopeId);
+    }
+
+    if (state is AuthLoggedOut) {
+      // Reset all user-scoped BLoCs so Account A's data never bleeds into
+      // Guest mode or Account B, while preserving device teleprompter/camera
+      // settings in SettingsBloc!
+      context.read<ProgressBloc>().add(const ProgressReset());
+      context.read<WarmupBloc>().add(const WarmupReset());
+      context.read<DailyChallengeBloc>().add(const DailyChallengeReset());
+
+      // Immediately load Guest local progress & warmups.
+      context.read<ProgressBloc>().add(
+            const ProgressLoaded(AppConstants.guestScopeId),
+          );
+      context.read<WarmupBloc>().add(
+            const WarmupStatusLoaded(AppConstants.guestScopeId),
+          );
+    } else if (state is AuthSuccess) {
+      context.read<ProgressBloc>().add(ProgressLoaded(state.user.id));
+      context.read<WarmupBloc>().add(WarmupStatusLoaded(state.user.id));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final remoteConfig =
@@ -207,44 +247,53 @@ class _AuthWrapperState extends State<_AuthWrapper> {
         }
       }
 
-      return BlocConsumer<AuthBloc, AuthState>(
-        listener: (context, state) {
-          if (state is AuthLoggedOut) {
-            // Reset all app-wide user-scoped BLoCs so stale data never bleeds
-            // into the next user session on the same device.
-            context.read<ProgressBloc>().add(const ProgressReset());
-            context.read<SettingsBloc>().add(const SettingsReset());
-            context.read<WarmupBloc>().add(const WarmupReset());
+      return BlocListener<NetworkBloc, NetworkState>(
+        listener: (context, netState) {
+          if (netState is NetworkConnected) {
+            final authState = context.read<AuthBloc>().state;
+            if (authState is AuthSuccess) {
+              if (authState.isOfflineCached) {
+                context
+                    .read<AuthBloc>()
+                    .add(const AuthRevalidateSessionRequested());
+              }
+              // Sync offline queue ONLY when authenticated (never in Guest mode).
+              if (sl.isRegistered<ProgressRepository>()) {
+                sl<ProgressRepository>().syncOfflineProgress(
+                  userId: authState.user.id,
+                );
+              }
+            }
           }
         },
-        buildWhen: (previous, current) {
-          return current is AuthInitial ||
-              current is AuthSuccess ||
-              current is AuthLoggedOut;
-        },
-        builder: (context, state) {
-          if (_checkingIntro || state is AuthInitial) {
-            return const SplashScreen();
-          }
+        child: BlocConsumer<AuthBloc, AuthState>(
+          listener: _syncScopeAndBlocs,
+          buildWhen: (previous, current) {
+            // Keep DashboardScreen mounted across GUEST <-> AUTHENTICATED and
+            // transient form states so contextual login never loses UI state!
+            return previous.status == AuthStatus.initializing ||
+                current.status == AuthStatus.initializing;
+          },
+          builder: (context, state) {
+            if (_checkingIntro || state.status == AuthStatus.initializing) {
+              return const SplashScreen();
+            }
 
-          if (!_hasSeenIntro) {
-            return AppIntroOnboardingScreen(
-              onFinished: () {
-                setState(() => _hasSeenIntro = true);
-              },
-            );
-          }
+            if (!_hasSeenIntro) {
+              return AppIntroOnboardingScreen(
+                onFinished: () {
+                  setState(() => _hasSeenIntro = true);
+                },
+              );
+            }
 
-          if (state is AuthSuccess) {
             return DashboardScreen(
-              key: ValueKey('${state.user.id}_${AppColors.isDark}'),
-              user: state.user,
-              isNewUser: state.isNewUser,
+              key: ValueKey('dashboard_${AppColors.isDark}'),
+              user: state.currentUser,
+              isNewUser: state is AuthSuccess && state.isNewUser,
             );
-          }
-
-          return const LoginScreen();
-        },
+          },
+        ),
       );
     }
 
@@ -260,6 +309,8 @@ class _AuthWrapperState extends State<_AuthWrapper> {
           )
         else
           buildMainContent(),
+
+        // Offline network banner
         Positioned(
           top: 0,
           left: 0,
@@ -276,6 +327,45 @@ class _AuthWrapperState extends State<_AuthWrapper> {
             },
           ),
         ),
+
+        // Non-blocking Session Expired banner (never crashes or drops drafts)
+        Positioned(
+          left: 16,
+          right: 16,
+          bottom: 84,
+          child: BlocBuilder<AuthBloc, AuthState>(
+            buildWhen: (prev, curr) =>
+                prev.isSessionExpired != curr.isSessionExpired,
+            builder: (context, authState) {
+              if (!authState.isSessionExpired) {
+                return const SizedBox.shrink();
+              }
+              final msg = authState is AuthSessionExpired
+                  ? authState.message
+                  : 'Your session expired. Sign in again to keep syncing.';
+              return SafeArea(
+                top: false,
+                child: _SessionExpiredBanner(
+                  message: msg,
+                  onSignIn: () {
+                    AuthGateService.requireAuthentication(
+                      context,
+                      spec: AuthPromptSpec.reauthenticateSession(),
+                      onAuthenticated: (_) {},
+                    );
+                  },
+                  onContinueAsGuest: () {
+                    context
+                        .read<AuthBloc>()
+                        .add(const ContinueAsGuestRequested());
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+
+        // Flexible Play Store update ready banner
         if (inAppUpdate != null)
           Positioned(
             left: 16,
@@ -298,6 +388,83 @@ class _AuthWrapperState extends State<_AuthWrapper> {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _SessionExpiredBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onSignIn;
+  final VoidCallback onContinueAsGuest;
+
+  const _SessionExpiredBanner({
+    required this.message,
+    required this.onSignIn,
+    required this.onContinueAsGuest,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: SageCard(
+        padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+        borderColor: AppColors.error,
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: AppColors.error.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.lock_clock_outlined,
+                color: AppColors.error,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Session Expired',
+                    style: AppTypography.bodyStrong(fontSize: 14),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    message,
+                    style: AppTypography.body(fontSize: 12),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: onContinueAsGuest,
+              child: const Text('Guest'),
+            ),
+            const SizedBox(width: 4),
+            ElevatedButton(
+              onPressed: onSignIn,
+              style: ElevatedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('Sign In'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

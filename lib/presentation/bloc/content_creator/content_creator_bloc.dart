@@ -353,7 +353,10 @@ class ContentCreatorBloc
   ) async {
     final currentState = state;
 
-    final result = await repository.deleteScript(event.scriptId);
+    final result = await repository.deleteScript(
+      event.scriptId,
+      scopeId: _currentUserId,
+    );
 
     result.fold((failure) => emit(ContentCreatorError(failure.message)), (_) {
       if (currentState is ContentCreatorLoaded) {
@@ -404,7 +407,10 @@ class ContentCreatorBloc
     MarkScriptRecorded event,
     Emitter<ContentCreatorState> emit,
   ) async {
-    final result = await repository.markAsRecorded(event.scriptId);
+    final result = await repository.markAsRecorded(
+      event.scriptId,
+      scopeId: _currentUserId,
+    );
 
     result.fold((failure) => emit(ContentCreatorError(failure.message)), (_) {
       final currentState = state;

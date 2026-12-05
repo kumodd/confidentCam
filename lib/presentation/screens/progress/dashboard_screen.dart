@@ -4,25 +4,32 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/config/remote_config_service.dart';
+import '../../../core/constants/app_constants.dart';
 import '../../../core/di/injection_container.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/user.dart';
 import '../../../domain/entities/user_progress.dart';
+import '../../../services/auth_gate_service.dart';
+import '../../bloc/auth/auth_bloc.dart';
+import '../../bloc/auth/auth_state.dart';
 import '../../bloc/progress/progress_bloc.dart';
 import '../../bloc/warmup/warmup_bloc.dart';
 import '../../bloc/warmup/warmup_event.dart';
 import '../../widgets/dashboard/guide_section.dart';
-import '../warmup/warmup_overview_screen.dart';
-import '../challenge/day_list_screen.dart';
-import '../challenge/day_challenge_overview_screen.dart';
-import '../videos/my_videos_screen.dart';
-import '../settings/settings_screen.dart';
-import '../content_creator/widgets/content_creator_card.dart';
 import '../beginner_challenge/widgets/beginner_challenge_card.dart';
+import '../challenge/day_challenge_overview_screen.dart';
+import '../challenge/day_list_screen.dart';
+import '../content_creator/widgets/content_creator_card.dart';
+import '../settings/settings_screen.dart';
+import '../videos/my_videos_screen.dart';
+import '../warmup/warmup_overview_screen.dart';
 
-/// Main dashboard screen redesigned to match the reference visual benchmark.
+/// Guest-First Main Dashboard Screen.
+///
+/// Works seamlessly in both `GUEST` and `AUTHENTICATED` modes without ever
+/// forcing a mandatory login gate on launch.
 class DashboardScreen extends StatefulWidget {
-  final User user;
+  final User? user;
   final bool isNewUser;
 
   /// Lightweight tab-switch bus so nested flows (e.g., after saving a video)
@@ -37,8 +44,8 @@ class DashboardScreen extends StatefulWidget {
 
   const DashboardScreen({
     super.key,
-    required this.user,
-    required this.isNewUser,
+    this.user,
+    this.isNewUser = false,
   });
 
   @override
@@ -64,6 +71,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.dispose();
   }
 
+  String _activeScopeId(BuildContext context) {
+    final authState = context.read<AuthBloc>().state;
+    return authState.currentUser?.id ??
+        widget.user?.id ??
+        AppConstants.guestScopeId;
+  }
+
   void _handleTabSwitchRequest() {
     final target = DashboardScreen.tabSwitchNotifier.value;
     if (target == null) return;
@@ -74,8 +88,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _refreshProgressAndWarmups() {
     if (!mounted) return;
-    context.read<ProgressBloc>().add(ProgressLoaded(widget.user.id));
-    context.read<WarmupBloc>().add(WarmupStatusLoaded(widget.user.id));
+    final scopeId = _activeScopeId(context);
+    context.read<ProgressBloc>().add(ProgressLoaded(scopeId));
+    context.read<WarmupBloc>().add(WarmupStatusLoaded(scopeId));
   }
 
   void _selectTab(int index) {
@@ -89,52 +104,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _refreshProgressAndWarmups();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: _buildBody(),
-      bottomNavigationBar: SageBottomNavBar(
-        currentIndex: _currentIndex,
-        onTap: _selectTab,
-        items: [
-          SageNavItem(
-            icon: Icons.dashboard_outlined,
-            activeIcon: Icons.dashboard_rounded,
-            label: 'Home',
-          ),
-          SageNavItem(
-            icon: Icons.calendar_today_outlined,
-            activeIcon: Icons.calendar_today_rounded,
-            label: 'Days',
-          ),
-          SageNavItem(
-            icon: Icons.videocam_outlined,
-            activeIcon: Icons.videocam_rounded,
-            label: 'Videos',
-          ),
-          SageNavItem(
-            icon: Icons.settings_outlined,
-            activeIcon: Icons.settings_rounded,
-            label: 'Settings',
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBody() {
-    return IndexedStack(
-      index: _currentIndex,
-      children: [
-        _buildHomeTab(),
-        DayListScreen(userId: widget.user.id),
-        MyVideosScreen(),
-        SettingsScreen(),
-      ],
-    );
-  }
-
   RemoteConfigService? get _remoteConfig =>
       sl.isRegistered<RemoteConfigService>() ? sl<RemoteConfigService>() : null;
 
@@ -142,11 +111,72 @@ class _DashboardScreenState extends State<DashboardScreen> {
   int get _totalDays => _remoteConfig?.totalDays ?? AppConfig.totalDays;
   int get _totalWarmups => _remoteConfig?.totalWarmups ?? AppConfig.totalWarmups;
 
-  Widget _buildHomeTab() {
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<AuthBloc, AuthState>(
+      builder: (context, authState) {
+        final activeUser = authState.currentUser ?? widget.user;
+        final isAuthenticated = authState.isAuthenticated && activeUser != null;
+        final scopeId =
+            isAuthenticated ? activeUser.id : AppConstants.guestScopeId;
+
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          body: IndexedStack(
+            index: _currentIndex,
+            children: [
+              _buildHomeTab(
+                activeUser: activeUser,
+                isAuthenticated: isAuthenticated,
+                scopeId: scopeId,
+              ),
+              DayListScreen(userId: scopeId),
+              const MyVideosScreen(),
+              const SettingsScreen(),
+            ],
+          ),
+          bottomNavigationBar: SageBottomNavBar(
+            currentIndex: _currentIndex,
+            onTap: _selectTab,
+            items: const [
+              SageNavItem(
+                icon: Icons.dashboard_outlined,
+                activeIcon: Icons.dashboard_rounded,
+                label: 'Home',
+              ),
+              SageNavItem(
+                icon: Icons.calendar_today_outlined,
+                activeIcon: Icons.calendar_today_rounded,
+                label: 'Days',
+              ),
+              SageNavItem(
+                icon: Icons.videocam_outlined,
+                activeIcon: Icons.videocam_rounded,
+                label: 'Videos',
+              ),
+              SageNavItem(
+                icon: Icons.settings_outlined,
+                activeIcon: Icons.settings_rounded,
+                label: 'Settings',
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHomeTab({
+    required User? activeUser,
+    required bool isAuthenticated,
+    required String scopeId,
+  }) {
+    final displayName = activeUser?.displayName;
+
     return SafeArea(
       child: CustomScrollView(
         slivers: [
-          // Top header bar matching reference screenshot ("AmpereFlow" header style)
+          // Top header bar
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(22, 16, 18, 8),
@@ -162,7 +192,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Welcome back, ${widget.user.displayName ?? 'Creator'}',
+                          isAuthenticated
+                              ? 'Welcome back, ${displayName ?? 'Creator'}'
+                              : 'Guest Mode • Warmups & Teleprompter free',
                           style: AppTypography.body(
                             fontSize: 13,
                             color: AppColors.secondaryText,
@@ -171,79 +203,125 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: '30-Day Schedule',
-                    onPressed: () => _selectTab(1),
-                    icon: Icon(
-                      Icons.diamond_outlined,
-                      color: AppColors.secondaryGreen,
-                      size: 24,
-                    ),
-                  ),
-                  GestureDetector(
-                    onTap: () => _selectTab(3),
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: AppColors.cardSurface,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: AppColors.divider,
-                          width: 1.4,
+                  if (!isAuthenticated)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          AuthGateService.requireAuthentication(
+                            context,
+                            spec: AuthPromptSpec.syncCloudProgress(),
+                            onAuthenticated: (_) => _refreshProgressAndWarmups(),
+                          );
+                        },
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          side: BorderSide(color: AppColors.olivePillBorder),
+                          backgroundColor: AppColors.olivePillFill,
+                          foregroundColor: AppColors.primaryOlive,
+                        ),
+                        icon: const Icon(Icons.login_rounded, size: 16),
+                        label: const Text(
+                          'Sign In',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                      child: Center(
-                        child: Text(
-                          (widget.user.displayName ?? 'C')
-                              .characters
-                              .first
-                              .toUpperCase(),
-                          style: GoogleFonts.manrope(
-                            color: AppColors.primaryOlive,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 16,
+                    )
+                  else ...[
+                    IconButton(
+                      tooltip: '30-Day Schedule',
+                      onPressed: () => _selectTab(1),
+                      icon: Icon(
+                        Icons.diamond_outlined,
+                        color: AppColors.secondaryGreen,
+                        size: 24,
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => _selectTab(3),
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: AppColors.cardSurface,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: AppColors.divider,
+                            width: 1.4,
+                          ),
+                        ),
+                        child: Center(
+                          child: Text(
+                            (displayName?.isNotEmpty == true
+                                    ? displayName!
+                                    : 'C')
+                                .characters
+                                .first
+                                .toUpperCase(),
+                            style: GoogleFonts.manrope(
+                              color: AppColors.primaryOlive,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
           ),
 
-          // Hero open circular arc gauge matching the reference screenshot
+          // Hero arc gauge
           SliverToBoxAdapter(
             child: BlocBuilder<ProgressBloc, ProgressState>(
               builder: (context, state) {
                 final progress = state is ProgressLoadSuccess
                     ? state.progress
                     : UserProgress(
-                        userId: widget.user.id,
+                        userId: scopeId,
                         currentDay: 0,
                         streak: 0,
                         longestStreak: 0,
-                        completedDays: [],
+                        completedDays: const [],
                       );
-                return _buildHeroArcSection(progress);
+                return _buildHeroArcSection(
+                  progress,
+                  isAuthenticated: isAuthenticated,
+                );
               },
             ),
           ),
 
-          // Active status banner card matching "Monitoring Active" card in reference screenshot
+          // Active status banner card
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
-              child: _buildStatusBannerSection(),
+              child: _buildStatusBannerSection(
+                isAuthenticated: isAuthenticated,
+                scopeId: scopeId,
+                displayName: displayName,
+              ),
             ),
           ),
 
-          // 2-Column metric & feature grid cards matching reference screenshot
+          // 2-Column feature grid
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18),
-              child: _buildTwoColumnFeatureGrid(),
+              child: _buildTwoColumnFeatureGrid(
+                scopeId: scopeId,
+                displayName: displayName,
+              ),
             ),
           ),
 
@@ -251,23 +329,58 @@ class _DashboardScreenState extends State<DashboardScreen> {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
-              child: _buildQuickActionsGrid(),
+              child: _buildQuickActionsGrid(isAuthenticated: isAuthenticated),
             ),
           ),
 
-          // Creator's Guide Section
-          SliverToBoxAdapter(child: GuideSection()),
+          // Creator's Guide Section (100% public)
+          const SliverToBoxAdapter(child: GuideSection()),
 
-          SliverToBoxAdapter(child: SizedBox(height: 36)),
+          const SliverToBoxAdapter(child: SizedBox(height: 36)),
         ],
       ),
     );
   }
 
-  Widget _buildHeroArcSection(UserProgress progress) {
+  Widget _buildHeroArcSection(
+    UserProgress progress, {
+    required bool isAuthenticated,
+  }) {
     final totalDays = _totalDays;
     final completedCount = progress.currentDay.clamp(0, totalDays);
     final activeDay = (completedCount + 1).clamp(1, totalDays);
+
+    if (!isAuthenticated) {
+      final doneWarmups = progress.warmupsCompleted;
+      final ratio = doneWarmups > 0
+          ? (doneWarmups / _totalWarmups).clamp(0.25, 1.0)
+          : 0.35;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Center(
+          child: OliveArcGauge(
+            progress: ratio,
+            primaryValue: '$doneWarmups',
+            primaryUnit: '/$_totalWarmups',
+            statusLabel: doneWarmups >= _totalWarmups
+                ? 'WARMUPS COMPLETE'
+                : 'FREE WARMUP STAGE',
+            pillText: doneWarmups >= _totalWarmups
+                ? 'Sign in for Day 1'
+                : 'Try Warmups Free',
+            onTap: () {
+              BeginnerChallengeCard.launchFlow(
+                context,
+                userId: AppConstants.guestScopeId,
+                onChallengeStarted: _onChallengeStarted,
+              );
+            },
+            size: 282,
+          ),
+        ),
+      );
+    }
+
     final ratio = completedCount > 0
         ? (completedCount / totalDays).clamp(0.15, 1.0)
         : 0.92;
@@ -283,7 +396,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           statusLabel: completedCount >= totalDays
               ? 'CHALLENGE COMPLETE'
               : '$totalDays-DAY CHALLENGE',
-          pillText: '${progress.streak}d Streak • Best ${progress.longestStreak}d',
+          pillText:
+              '${progress.streak}d Streak • Best ${progress.longestStreak}d',
           onTap: () => _selectTab(1),
           size: 282,
         ),
@@ -291,9 +405,57 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildStatusBannerSection() {
+  Widget _buildStatusBannerSection({
+    required bool isAuthenticated,
+    required String scopeId,
+    required String? displayName,
+  }) {
     return BlocBuilder<ProgressBloc, ProgressState>(
       builder: (context, progressState) {
+        final progress = progressState is ProgressLoadSuccess
+            ? progressState.progress
+            : UserProgress(
+                userId: scopeId,
+                currentDay: 0,
+                streak: 0,
+                longestStreak: 0,
+                completedDays: const [],
+              );
+
+        // Guest Mode Banner (Free Warmups -> Login after warmup for 30-Day Plan)
+        if (!isAuthenticated) {
+          if (!progress.allWarmupsComplete) {
+            return SageStatusCard(
+              title: 'Start Free Warmups (${progress.warmupsCompleted}/$_totalWarmups)',
+              subtitle:
+                  'Practice 3 quick camera warmups right now — or sign in for AI-personalized warmup scripts',
+              actionLabel: 'Warmup',
+              onActionTap: () {
+                BeginnerChallengeCard.launchFlow(
+                  context,
+                  userId: AppConstants.guestScopeId,
+                  onChallengeStarted: _onChallengeStarted,
+                );
+              },
+            );
+          }
+
+          return SageStatusCard(
+            title: 'Warmups Done! Unlock $_totalDays-Day Plan',
+            subtitle:
+                'Sign in to personalize your $_totalDays-day AI script journey and track your daily streak',
+            actionLabel: 'Sign In',
+            onActionTap: () {
+              BeginnerChallengeCard.launchFlow(
+                context,
+                userId: AppConstants.guestScopeId,
+                onChallengeStarted: _onChallengeStarted,
+              );
+            },
+          );
+        }
+
+        // Authenticated Mode Banner
         final hasScripts =
             progressState is ProgressLoadSuccess && progressState.hasScripts;
 
@@ -306,15 +468,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
             onActionTap: () {
               BeginnerChallengeCard.launchFlow(
                 context,
-                userId: widget.user.id,
-                userName: widget.user.displayName,
+                userId: scopeId,
+                userName: displayName,
                 onChallengeStarted: _onChallengeStarted,
               );
             },
           );
         }
-
-        final progress = progressState.progress;
 
         if (!progress.allWarmupsComplete) {
           return SageStatusCard(
@@ -329,7 +489,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       builder: (_) => BlocProvider.value(
                         value: context.read<WarmupBloc>(),
                         child: WarmupOverviewScreen(
-                          userName: widget.user.displayName,
+                          userName: displayName,
                         ),
                       ),
                     ),
@@ -370,13 +530,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
           subtitle:
               'Powers daily speaking confidence, teleprompter flow, and self-review',
           actionLabel: 'Record',
-          onActionTap: () => _navigateToDailyChallenge(nextDay),
+          onActionTap: () => _navigateToDailyChallenge(scopeId, nextDay),
         );
       },
     );
   }
 
-  Widget _buildTwoColumnFeatureGrid() {
+  Widget _buildTwoColumnFeatureGrid({
+    required String scopeId,
+    required String? displayName,
+  }) {
     final remoteConfig =
         sl.isRegistered<RemoteConfigService>()
             ? sl<RemoteConfigService>()
@@ -385,8 +548,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     if (!showContentCreator) {
       return BeginnerChallengeCard(
-        userId: widget.user.id,
-        userName: widget.user.displayName,
+        userId: scopeId,
+        userName: displayName,
         onChallengeStarted: _onChallengeStarted,
       );
     }
@@ -394,13 +557,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return Row(
       children: [
         Expanded(
-          child: ContentCreatorCard(userId: widget.user.id),
+          child: ContentCreatorCard(userId: scopeId),
         ),
         const SizedBox(width: 14),
         Expanded(
           child: BeginnerChallengeCard(
-            userId: widget.user.id,
-            userName: widget.user.displayName,
+            userId: scopeId,
+            userName: displayName,
             onChallengeStarted: _onChallengeStarted,
           ),
         ),
@@ -408,7 +571,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildQuickActionsGrid() {
+  Widget _buildQuickActionsGrid({required bool isAuthenticated}) {
     return BlocBuilder<ProgressBloc, ProgressState>(
       builder: (context, state) {
         final currentDay =
@@ -427,7 +590,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     icon: Icons.calendar_today_outlined,
                     iconColor: AppColors.secondaryGreen,
                     label: 'SCHEDULE',
-                    value: 'Day ${currentDay.clamp(0, _totalDays)}/$_totalDays',
+                    value: isAuthenticated
+                        ? 'Day ${currentDay.clamp(0, _totalDays)}/$_totalDays'
+                        : 'Warmup First',
                     onTap: () => _selectTab(1),
                   ),
                 ),
@@ -437,13 +602,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     icon: Icons.local_fire_department_outlined,
                     iconColor: AppColors.error,
                     label: 'STREAK',
-                    value: '$streak Days',
+                    value: isAuthenticated ? '$streak Days' : 'Sign In',
                     valueColor: streak > 0
                         ? AppColors.secondaryGreen
                         : AppColors.primaryText,
                     showWaveAccent: true,
                     waveColor: AppColors.error,
                     onTap: () {
+                      if (!isAuthenticated) {
+                        AuthGateService.requireAuthentication(
+                          context,
+                          spec: AuthPromptSpec.unlock30DayChallenge(),
+                          onAuthenticated: (_) => _refreshProgressAndWarmups(),
+                        );
+                        return;
+                      }
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
@@ -468,7 +641,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     value: 'Best ${bestStreak}d',
                     onTap: () {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
+                        const SnackBar(
                           content: Text('Achievements coming soon!'),
                           duration: Duration(seconds: 1),
                         ),
@@ -485,9 +658,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     value: 'Coach Guide',
                     onTap: () {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Tips coming soon!'),
-                          duration: Duration(seconds: 1),
+                        const SnackBar(
+                          content: Text('Scroll down to explore the Creator\'s Guide!'),
+                          duration: Duration(seconds: 2),
                         ),
                       );
                     },
@@ -528,19 +701,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
         actions: [
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Got It'),
+            child: const Text('Got It'),
           ),
         ],
       ),
     );
   }
 
-  void _navigateToDailyChallenge(int dayNumber) {
+  void _navigateToDailyChallenge(String userId, int dayNumber) {
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => DayChallengeOverviewScreen(
-          userId: widget.user.id,
+          userId: userId,
           dayNumber: dayNumber,
         ),
       ),

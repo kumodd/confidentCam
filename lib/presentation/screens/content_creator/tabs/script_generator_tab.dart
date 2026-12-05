@@ -13,6 +13,7 @@ import '../../../../core/utils/spoken_language_detector.dart';
 import '../../../../data/datasources/remote/supabase_language_datasource.dart';
 import '../../../../domain/entities/content_script.dart';
 import '../../../../domain/entities/onboarding_data.dart';
+import '../../../../services/auth_gate_service.dart';
 import '../../../bloc/content_creator/content_creator_bloc.dart';
 import '../../../bloc/content_creator/content_creator_event.dart';
 import '../../../bloc/content_creator/content_creator_state.dart';
@@ -768,24 +769,45 @@ class _ScriptGeneratorTabState extends State<ScriptGeneratorTab> {
       return;
     }
 
-    context.read<ContentCreatorBloc>().add(
-      GenerateScript(
-        userId: widget.userId,
-        topic: _topicController.text.trim(),
-        audience: _audienceController.text.trim(),
-        message: _messageController.text.trim(),
-        tone: _selectedTone,
-        language: _selectedLanguage!.name,
-        languageCode: _selectedLanguage!.code,
-        template: _selectedTemplate,
-        length: _selectedLength,
-        platform: _selectedPlatform,
-        scriptStyle: _romanizedScript ? 'romanized' : 'spoken_natural',
-        customPrompt:
-            _selectedTemplate == PromptTemplate.custom
-                ? _customPromptController.text.trim()
-                : null,
-      ),
+    // Preserve all entered form values and automatically resume generation
+    // immediately after contextual login if the user is currently a guest.
+    final topic = _topicController.text.trim();
+    final audience = _audienceController.text.trim();
+    final message = _messageController.text.trim();
+    final tone = _selectedTone;
+    final languageName = _selectedLanguage!.name;
+    final languageCode = _selectedLanguage!.code;
+    final template = _selectedTemplate;
+    final length = _selectedLength;
+    final platform = _selectedPlatform;
+    final scriptStyle = _romanizedScript ? 'romanized' : 'spoken_natural';
+    final customPrompt =
+        template == PromptTemplate.custom
+            ? _customPromptController.text.trim()
+            : null;
+    final bloc = context.read<ContentCreatorBloc>();
+
+    AuthGateService.requireAuthentication(
+      context,
+      spec: AuthPromptSpec.generateAiScript(),
+      onAuthenticated: (user) {
+        bloc.add(
+          GenerateScript(
+            userId: user.id,
+            topic: topic,
+            audience: audience,
+            message: message,
+            tone: tone,
+            language: languageName,
+            languageCode: languageCode,
+            template: template,
+            length: length,
+            platform: platform,
+            scriptStyle: scriptStyle,
+            customPrompt: customPrompt,
+          ),
+        );
+      },
     );
   }
 
@@ -1040,11 +1062,20 @@ class _GeneratedScriptDialogState extends State<_GeneratedScriptDialog> {
                           _isRefining
                               ? null
                               : () {
-                                context.read<ContentCreatorBloc>().add(
-                                  RefineScript(
-                                    script: _script,
-                                    instruction: entry.key,
-                                  ),
+                                final bloc = context.read<ContentCreatorBloc>();
+                                AuthGateService.requireAuthentication(
+                                  context,
+                                  spec: AuthPromptSpec.refineAiScript(),
+                                  onAuthenticated: (user) {
+                                    bloc.add(
+                                      RefineScript(
+                                        script: _script.copyWith(
+                                          userId: user.id,
+                                        ),
+                                        instruction: entry.key,
+                                      ),
+                                    );
+                                  },
                                 );
                               },
                     );
@@ -1503,7 +1534,7 @@ class _VoiceIdeaSheetState extends State<_VoiceIdeaSheet> {
     }
   }
 
-  void _submit({required bool autoGenerate}) {
+  Future<void> _submit({required bool autoGenerate}) async {
     final transcript = _transcriptController.text.trim();
     if (transcript.length < 3) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1515,22 +1546,32 @@ class _VoiceIdeaSheetState extends State<_VoiceIdeaSheet> {
     }
     _stopListening();
     final detected = SpokenLanguageDetector.detectTranscriptLanguage(transcript);
-    context.read<ContentCreatorBloc>().add(
-      EnhanceSpokenIdea(
-        userId: widget.userId,
-        transcript: transcript,
-        language: detected.name,
-        // Always pass 'auto' so the AI backend inspects the transcript itself
-        // and generates the brief & script in the true spoken language.
-        languageCode: 'auto',
-        scriptStyle: detected.scriptStyle,
-        toneHint: widget.toneHint,
-        lengthHint: widget.lengthHint,
-        platformHint: widget.platformHint,
-        autoGenerate: autoGenerate,
-      ),
+    final bloc = context.read<ContentCreatorBloc>();
+
+    await AuthGateService.requireAuthentication(
+      context,
+      spec: AuthPromptSpec.voiceToScriptAi(),
+      onAuthenticated: (user) {
+        bloc.add(
+          EnhanceSpokenIdea(
+            userId: user.id,
+            transcript: transcript,
+            language: detected.name,
+            // Always pass 'auto' so the AI backend inspects the transcript itself
+            // and generates the brief & script in the true spoken language.
+            languageCode: 'auto',
+            scriptStyle: detected.scriptStyle,
+            toneHint: widget.toneHint,
+            lengthHint: widget.lengthHint,
+            platformHint: widget.platformHint,
+            autoGenerate: autoGenerate,
+          ),
+        );
+        if (mounted) {
+          Navigator.pop(context);
+        }
+      },
     );
-    Navigator.pop(context);
   }
 
   @override

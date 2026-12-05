@@ -1,7 +1,15 @@
 allprojects {
     repositories {
         google()
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
         mavenCentral()
+    }
+    afterEvaluate {
+        repositories.withType<org.gradle.api.artifacts.repositories.MavenArtifactRepository>().configureEach {
+            if (url.toString().contains("repo.maven.apache.org")) {
+                setUrl("https://maven-central.storage-download.googleapis.com/maven2")
+            }
+        }
     }
 }
 

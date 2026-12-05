@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/config/remote_config_service.dart';
 import '../../../core/error/exceptions.dart' as app;
+import '../../../core/network/supabase_request_guard.dart';
 import '../../../core/utils/logger.dart';
 
 /// Remote data source for authentication using Supabase.
@@ -53,10 +54,12 @@ abstract class SupabaseAuthDataSource {
 class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
   final SupabaseClient client;
   final RemoteConfigService? remoteConfig;
+  final SupabaseRequestGuard? guard;
 
   SupabaseAuthDataSourceImpl({
     required this.client,
     this.remoteConfig,
+    this.guard,
   });
 
   Duration get _apiTimeout => remoteConfig?.apiTimeout ?? AppConfig.apiTimeout;
@@ -85,7 +88,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
   @override
   Future<void> sendOtp(String phone) async {
     try {
-      logger.i('Sending OTP to $phone');
+      logger.i('Sending SMS OTP');
       await client.auth.signInWithOtp(phone: phone).timeout(_apiTimeout);
       logger.i('OTP sent successfully');
     } on AuthException catch (e) {
@@ -110,7 +113,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
     String otp,
   ) async {
     try {
-      logger.i('Verifying OTP for $phone');
+      logger.i('Verifying SMS OTP');
       final response = await client.auth.verifyOTP(
         phone: phone,
         token: otp,
@@ -192,11 +195,11 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
   @override
   Future<void> sendEmailOtp(String email) async {
     try {
-      logger.i('Sending Email OTP to $email');
+      logger.i('Sending Email OTP');
       await client.auth
           .signInWithOtp(email: email, shouldCreateUser: true)
           .timeout(_apiTimeout);
-      logger.i('Email OTP sent successfully to $email');
+      logger.i('Email OTP sent successfully');
     } on AuthException catch (e) {
       logger.e('Auth error sending Email OTP', e);
       throw app.AuthException(
@@ -219,7 +222,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
     String otp,
   ) async {
     try {
-      logger.i('Verifying Email OTP for $email');
+      logger.i('Verifying Email OTP');
       // Single verifyOTP call with OtpType.email (handles both new and existing
       // users created via signInWithOtp without burning 3 rate-limit attempts).
       final response = await client.auth
@@ -354,11 +357,16 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
 
       logger.i('Deleting account for user ${session.user.id}');
 
-      // Call the Edge Function to delete account (requires admin privileges)
-      final response = await client.functions.invoke(
-        'delete_account',
-        headers: {'Authorization': 'Bearer ${session.accessToken}'},
-      );
+      // Call the Edge Function to delete account via guarded client
+      final response = guard != null
+          ? await guard!.invokeProtectedFunction(
+              'delete_account',
+              timeout: _apiTimeout,
+            )
+          : await client.functions.invoke(
+              'delete_account',
+              headers: {'Authorization': 'Bearer ${session.accessToken}'},
+            );
 
       if (response.status != 200) {
         final error = response.data?['error'] ?? 'Unknown error';
@@ -393,10 +401,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
     String? phone,
   }) async {
     try {
-      logger.i('📧 Starting email signup for: $email');
-      if (phone != null) {
-        logger.d('Phone provided: $phone');
-      }
+      logger.i('Starting email signup');
       logger.d('Calling Supabase auth.signUp...');
 
       final response = await client.auth.signUp(
@@ -407,7 +412,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
       logger.d('Supabase auth.signUp response received');
 
       if (response.user == null) {
-        logger.e('❌ Email signup failed - no user in response');
+        logger.e('Email signup failed - no user in response');
         throw const app.AuthException(
           message: 'Sign up failed',
           code: 'auth/signup-failed',
@@ -415,23 +420,20 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
       }
 
       final user = response.user!;
-      logger.i('✅ Auth user created successfully: ${user.id}');
-      logger.d(
-        'User email: ${user.email}, Confirmed: ${user.emailConfirmedAt != null}',
-      );
+      logger.i('Auth user created successfully: ${user.id}');
 
       // Check if session exists (for immediate login without email confirmation)
       final session = response.session;
 
       if (session != null) {
         // User is logged in, create user record via edge function
-        logger.d('Session exists, creating user record via edge function...');
+        logger.d('Session exists, ensuring user record via edge function...');
 
         try {
           final edgeResponse = await client.functions.invoke(
-            'create_user_record',
+            'create-user',
             headers: {'Authorization': 'Bearer ${session.accessToken}'},
-            body: {'email': email, 'phone': phone},
+            body: {'phone': phone},
           );
 
           if (edgeResponse.status == 200) {
@@ -512,7 +514,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
     String password,
   ) async {
     try {
-      logger.i('🔐 Starting email signin for: $email');
+      logger.i('Starting email signin');
       logger.d('Calling Supabase auth.signInWithPassword...');
 
       final response = await client.auth.signInWithPassword(
@@ -523,7 +525,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
       logger.d('Supabase auth.signInWithPassword response received');
 
       if (response.user == null) {
-        logger.e('❌ Email signin failed - no user in response');
+        logger.e('Email signin failed - no user in response');
         throw const app.AuthException(
           message: 'Sign in failed',
           code: 'auth/signin-failed',
@@ -531,10 +533,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
       }
 
       final user = response.user!;
-      logger.i('✅ Auth signin successful: ${user.id}');
-      logger.d(
-        'Session created, access token present: ${response.session?.accessToken != null}',
-      );
+      logger.i('Auth signin successful: ${user.id}');
 
       // Get user from database
       logger.d('Fetching user record from database...');
@@ -546,8 +545,7 @@ class SupabaseAuthDataSourceImpl implements SupabaseAuthDataSource {
           .timeout(_apiTimeout);
 
       if (existingUser != null) {
-        logger.i('✅ User record found in database');
-        logger.d('User data: $existingUser');
+        logger.i('User record found in database');
         return (existingUser, false);
       }
 

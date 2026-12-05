@@ -83,3 +83,8 @@ class DayFinalized extends DailyChallengeEvent {
 class PreviewTakesRequested extends DailyChallengeEvent {
   const PreviewTakesRequested();
 }
+
+/// Reset DailyChallengeBloc state on logout / account switch.
+class DailyChallengeReset extends DailyChallengeEvent {
+  const DailyChallengeReset();
+}

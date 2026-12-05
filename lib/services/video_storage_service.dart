@@ -13,9 +13,32 @@ import '../domain/repositories/video_repository.dart';
 /// Videos are stored PRIVATELY in app's documents directory.
 /// Only accessible through this app unless explicitly exported.
 abstract class VideoStorageService {
-  /// Increments whenever a video is saved, deleted, or cleared so UI tabs
-  /// (e.g. `MyVideosScreen`) refresh automatically.
+  /// Increments whenever a video is saved, deleted, cleared, or active scope
+  /// switches so UI tabs (e.g. `MyVideosScreen`) refresh automatically.
   ValueListenable<int> get videosVersion;
+
+  /// Active storage scope (`'guest'` or authenticated `userId`).
+  String get activeScopeId;
+
+  /// Switch active storage scope so each account and guest sees only its own
+  /// private recordings on disk.
+  void setActiveScope(String scopeId);
+
+  /// Count recorded videos currently stored under [scopeId].
+  Future<int> countVideosInScope(String scopeId);
+
+  /// Move all videos from [fromScopeId] into [toScopeId] (used during explicit
+  /// post-login Guest Data Import). Returns number of moved video files.
+  Future<int> migrateScopeVideos({
+    required String fromScopeId,
+    required String toScopeId,
+  });
+
+  /// Delete all videos stored under a specific [scopeId].
+  Future<void> clearScopeVideos(String scopeId);
+
+  /// Return paths to all `.mp4` content videos in [scopeId] (defaults to active).
+  Future<List<String>> getContentVideoPaths({String? scopeId});
 
   /// Initialize storage directories.
   Future<void> initialize();
@@ -142,13 +165,41 @@ class VideoInfo {
 
 class VideoStorageServiceImpl implements VideoStorageService {
   Directory? _appDirectory;
+  String _activeScopeId = AppConstants.guestScopeId;
   final ValueNotifier<int> _videosVersion = ValueNotifier<int>(0);
 
   @override
   ValueListenable<int> get videosVersion => _videosVersion;
 
+  @override
+  String get activeScopeId => _activeScopeId;
+
+  String _sanitizeScopeId(String raw) {
+    final cleaned = raw.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    return cleaned.isEmpty ? AppConstants.guestScopeId : cleaned;
+  }
+
+  @override
+  void setActiveScope(String scopeId) {
+    final normalized = _sanitizeScopeId(scopeId);
+    if (_activeScopeId == normalized) return;
+    _activeScopeId = normalized;
+    logger.i('VideoStorageService active scope switched to $_activeScopeId');
+    _notifyChanged();
+  }
+
   void _notifyChanged() {
     _videosVersion.value++;
+  }
+
+  Future<Directory> _getScopeDir([String? scopeId]) async {
+    final appDir = await _getAppDir();
+    final scope = _sanitizeScopeId(scopeId ?? _activeScopeId);
+    final dir = Directory('${appDir.path}/scopes/$scope');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
   }
 
   @override
@@ -156,19 +207,44 @@ class VideoStorageServiceImpl implements VideoStorageService {
     _appDirectory = await getApplicationDocumentsDirectory();
 
     await Directory(
-      '${_appDirectory!.path}/${AppConstants.warmupsFolderName}',
-    ).create(recursive: true);
-    await Directory(
-      '${_appDirectory!.path}/${AppConstants.dailyFolderName}',
-    ).create(recursive: true);
-    await Directory(
       '${_appDirectory!.path}/${AppConstants.exportsFolderName}',
     ).create(recursive: true);
-    await Directory(
-      '${_appDirectory!.path}/${AppConstants.contentFolderName}',
-    ).create(recursive: true);
 
-    logger.d('Video storage initialized at ${_appDirectory!.path}');
+    final scopeDir = await _getScopeDir(_activeScopeId);
+    for (final folder in [
+      AppConstants.warmupsFolderName,
+      AppConstants.dailyFolderName,
+      AppConstants.contentFolderName,
+    ]) {
+      await Directory('${scopeDir.path}/$folder').create(recursive: true);
+    }
+
+    // Clean up temporary export copies older than 24 hours so storage never bloats.
+    await _cleanupStaleExports();
+
+    logger.d('Video storage initialized at ${scopeDir.path}');
+  }
+
+  Future<void> _cleanupStaleExports() async {
+    try {
+      final appDir = _appDirectory;
+      if (appDir == null) return;
+      final exportsDir = Directory(
+        '${appDir.path}/${AppConstants.exportsFolderName}',
+      );
+      if (!await exportsDir.exists()) return;
+      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+      await for (final entity in exportsDir.list()) {
+        if (entity is File) {
+          final stat = await entity.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        }
+      }
+    } catch (e) {
+      logger.w('Exports cleanup notice: $e');
+    }
   }
 
   Future<Directory> _getAppDir() async {
@@ -176,6 +252,95 @@ class VideoStorageServiceImpl implements VideoStorageService {
       await initialize();
     }
     return _appDirectory!;
+  }
+
+  @override
+  Future<int> countVideosInScope(String scopeId) async {
+    final appDir = await _getAppDir();
+    final scope = _sanitizeScopeId(scopeId);
+    final scopeDir = Directory('${appDir.path}/scopes/$scope');
+    if (!await scopeDir.exists()) return 0;
+    int count = 0;
+    await for (final entity in scopeDir.list(recursive: true)) {
+      if (entity is File && entity.path.endsWith('.mp4')) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @override
+  Future<int> migrateScopeVideos({
+    required String fromScopeId,
+    required String toScopeId,
+  }) async {
+    final fromScope = _sanitizeScopeId(fromScopeId);
+    final toScope = _sanitizeScopeId(toScopeId);
+    if (fromScope == toScope) return 0;
+
+    final appDir = await _getAppDir();
+    final fromDir = Directory('${appDir.path}/scopes/$fromScope');
+    if (!await fromDir.exists()) return 0;
+
+    final toDir = Directory('${appDir.path}/scopes/$toScope');
+    await toDir.create(recursive: true);
+
+    int moved = 0;
+    await for (final entity in fromDir.list(recursive: true)) {
+      if (entity is File && entity.path.endsWith('.mp4')) {
+        final relative = entity.path.substring(fromDir.path.length);
+        final destFile = File('${toDir.path}$relative');
+        await destFile.parent.create(recursive: true);
+        final targetPath = destFile.existsSync()
+            ? _uniquePath(
+                destFile.parent.path,
+                destFile.uri.pathSegments.last.replaceAll(
+                  RegExp(r'\.mp4$', caseSensitive: false),
+                  '',
+                ),
+              )
+            : destFile.path;
+        await entity.copy(targetPath);
+        await entity.delete();
+        moved++;
+      }
+    }
+
+    if (moved > 0) {
+      logger.i('Migrated $moved videos from scope $fromScope -> $toScope');
+      _notifyChanged();
+    }
+    return moved;
+  }
+
+  @override
+  Future<void> clearScopeVideos(String scopeId) async {
+    final appDir = await _getAppDir();
+    final scope = _sanitizeScopeId(scopeId);
+    final scopeDir = Directory('${appDir.path}/scopes/$scope');
+    if (await scopeDir.exists()) {
+      await scopeDir.delete(recursive: true);
+    }
+    if (scope == _activeScopeId) {
+      _notifyChanged();
+    }
+  }
+
+  @override
+  Future<List<String>> getContentVideoPaths({String? scopeId}) async {
+    final scopeDir = await _getScopeDir(scopeId);
+    final contentDir = Directory(
+      '${scopeDir.path}/${AppConstants.contentFolderName}',
+    );
+    if (!await contentDir.exists()) return [];
+
+    final files = <String>[];
+    await for (final entity in contentDir.list(recursive: true)) {
+      if (entity is File && entity.path.endsWith('.mp4')) {
+        files.add(entity.path);
+      }
+    }
+    return files;
   }
 
   @override
@@ -187,7 +352,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
     required int takeNumber,
     String? title,
   }) async {
-    final appDir = await _getAppDir();
+    final scopeDir = await _getScopeDir();
     final now = DateTime.now();
     final dateStamp = formatVideoDateStamp(now);
 
@@ -195,7 +360,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
     if (type == 'warmup') {
       final warmupDir = Directory(
-        '${appDir.path}/${AppConstants.warmupsFolderName}',
+        '${scopeDir.path}/${AppConstants.warmupsFolderName}',
       );
       await warmupDir.create(recursive: true);
       final existing = await getTakesForWarmup(dayOrWarmupIndex);
@@ -208,7 +373,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
       );
     } else if (type == 'content') {
       final contentDir = Directory(
-        '${appDir.path}/${AppConstants.contentFolderName}',
+        '${scopeDir.path}/${AppConstants.contentFolderName}',
       );
       await contentDir.create(recursive: true);
       final slug = sanitizeVideoTitleSlug(title, fallback: 'content');
@@ -221,7 +386,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
       );
     } else {
       final dayDir = Directory(
-        '${appDir.path}/${AppConstants.dailyFolderName}/day_$dayOrWarmupIndex',
+        '${scopeDir.path}/${AppConstants.dailyFolderName}/day_$dayOrWarmupIndex',
       );
       await dayDir.create(recursive: true);
       final existing = await getTakesForDay(dayOrWarmupIndex);
@@ -243,7 +408,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
     final sourceFile = File(tempPath);
     await sourceFile.copy(targetPath);
 
-    logger.d('Video saved privately to $targetPath');
+    logger.d('Video saved privately in scope $_activeScopeId');
     _notifyChanged();
     return targetPath;
   }
@@ -316,9 +481,9 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
   @override
   Future<List<VideoTake>> getTakesForDay(int dayNumber) async {
-    final appDir = await _getAppDir();
+    final scopeDir = await _getScopeDir();
     final dayDir = Directory(
-      '${appDir.path}/${AppConstants.dailyFolderName}/day_$dayNumber',
+      '${scopeDir.path}/${AppConstants.dailyFolderName}/day_$dayNumber',
     );
 
     if (!await dayDir.exists()) {
@@ -364,9 +529,9 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
   @override
   Future<List<VideoTake>> getTakesForWarmup(int warmupIndex) async {
-    final appDir = await _getAppDir();
+    final scopeDir = await _getScopeDir();
     final warmupDir = Directory(
-      '${appDir.path}/${AppConstants.warmupsFolderName}',
+      '${scopeDir.path}/${AppConstants.warmupsFolderName}',
     );
 
     if (!await warmupDir.exists()) {
@@ -430,7 +595,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
   @override
   Future<int> getStorageUsedBytes() async {
-    final appDir = await _getAppDir();
+    final scopeDir = await _getScopeDir();
     int totalBytes = 0;
 
     Future<void> calculateDir(Directory dir) async {
@@ -445,13 +610,13 @@ class VideoStorageServiceImpl implements VideoStorageService {
     }
 
     await calculateDir(
-      Directory('${appDir.path}/${AppConstants.warmupsFolderName}'),
+      Directory('${scopeDir.path}/${AppConstants.warmupsFolderName}'),
     );
     await calculateDir(
-      Directory('${appDir.path}/${AppConstants.dailyFolderName}'),
+      Directory('${scopeDir.path}/${AppConstants.dailyFolderName}'),
     );
     await calculateDir(
-      Directory('${appDir.path}/${AppConstants.contentFolderName}'),
+      Directory('${scopeDir.path}/${AppConstants.contentFolderName}'),
     );
 
     return totalBytes;
@@ -459,22 +624,21 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
   @override
   Future<void> clearAllVideos() async {
-    final appDir = await _getAppDir();
+    final scopeDir = await _getScopeDir();
 
     for (final folder in [
       AppConstants.warmupsFolderName,
       AppConstants.dailyFolderName,
       AppConstants.contentFolderName,
-      AppConstants.exportsFolderName,
     ]) {
-      final dir = Directory('${appDir.path}/$folder');
+      final dir = Directory('${scopeDir.path}/$folder');
       if (await dir.exists()) {
         await dir.delete(recursive: true);
         await dir.create(recursive: true);
       }
     }
 
-    logger.i('All videos cleared');
+    logger.i('All videos cleared for scope $_activeScopeId');
     _notifyChanged();
   }
 
@@ -615,11 +779,11 @@ class VideoStorageServiceImpl implements VideoStorageService {
   @override
   Future<List<VideoInfo>> getAllVideos() async {
     final videos = <VideoInfo>[];
-    final appDir = await _getAppDir();
+    final scopeDir = await _getScopeDir();
 
     // 1. Warmup videos
     final warmupDir = Directory(
-      '${appDir.path}/${AppConstants.warmupsFolderName}',
+      '${scopeDir.path}/${AppConstants.warmupsFolderName}',
     );
     if (await warmupDir.exists()) {
       final warmupsByIndex = <int, List<Map<String, dynamic>>>{};
@@ -666,7 +830,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
     // 2. Daily challenge videos
     final dailyDir = Directory(
-      '${appDir.path}/${AppConstants.dailyFolderName}',
+      '${scopeDir.path}/${AppConstants.dailyFolderName}',
     );
     if (await dailyDir.exists()) {
       await for (final dayFolder in dailyDir.list()) {
@@ -716,7 +880,7 @@ class VideoStorageServiceImpl implements VideoStorageService {
 
     // 3. Content Creator videos
     final contentDir = Directory(
-      '${appDir.path}/${AppConstants.contentFolderName}',
+      '${scopeDir.path}/${AppConstants.contentFolderName}',
     );
     if (await contentDir.exists()) {
       final contentFiles = <Map<String, dynamic>>[];

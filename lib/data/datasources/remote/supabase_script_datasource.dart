@@ -4,9 +4,10 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/config/remote_config_service.dart';
 import '../../../core/error/exceptions.dart';
+import '../../../core/network/supabase_request_guard.dart';
 import '../../../core/utils/logger.dart';
 
-/// Remote data source for script operations.
+/// Remote data source for script operations (USER_SPECIFIC).
 abstract class SupabaseScriptDataSource {
   /// Get all scripts for a user (days 1..30).
   Future<List<Map<String, dynamic>>> getScripts(String userId);
@@ -24,27 +25,42 @@ abstract class SupabaseScriptDataSource {
 class SupabaseScriptDataSourceImpl implements SupabaseScriptDataSource {
   final SupabaseClient client;
   final RemoteConfigService? remoteConfig;
+  final SupabaseRequestGuard? guard;
 
   SupabaseScriptDataSourceImpl({
     required this.client,
     this.remoteConfig,
+    this.guard,
   });
 
   Duration get _apiTimeout => remoteConfig?.apiTimeout ?? AppConfig.apiTimeout;
+
+  Future<T> _runProtected<T>(Future<T> Function(SupabaseClient c) op) {
+    if (guard != null) {
+      return guard!.execute<T>(
+        policy: ApiAuthPolicy.userRequired,
+        timeout: _apiTimeout,
+        operation: op,
+      );
+    }
+    return op(client).timeout(_apiTimeout);
+  }
 
   @override
   Future<List<Map<String, dynamic>>> getScripts(String userId) async {
     try {
       logger.d('Fetching scripts for user $userId');
-      final response = await client
-          .from(AppConstants.dailyScriptsTable)
-          .select()
-          .eq('user_id', userId)
-          .gt('day_number', 0)
-          .order('day_number')
-          .timeout(_apiTimeout);
-
+      final response = await _runProtected(
+        (c) => c
+            .from(AppConstants.dailyScriptsTable)
+            .select()
+            .eq('user_id', userId)
+            .gt('day_number', 0)
+            .order('day_number'),
+      );
       return List<Map<String, dynamic>>.from(response);
+    } on AppException {
+      rethrow;
     } catch (e) {
       logger.e('Error fetching scripts', e);
       throw ServerException(
@@ -61,15 +77,16 @@ class SupabaseScriptDataSourceImpl implements SupabaseScriptDataSource {
   ) async {
     try {
       logger.d('Fetching script for day $dayNumber');
-      final response = await client
-          .from(AppConstants.dailyScriptsTable)
-          .select()
-          .eq('user_id', userId)
-          .eq('day_number', dayNumber)
-          .maybeSingle()
-          .timeout(_apiTimeout);
-
-      return response;
+      return await _runProtected(
+        (c) => c
+            .from(AppConstants.dailyScriptsTable)
+            .select()
+            .eq('user_id', userId)
+            .eq('day_number', dayNumber)
+            .maybeSingle(),
+      );
+    } on AppException {
+      rethrow;
     } catch (e) {
       logger.e('Error fetching script for day', e);
       throw ServerException(
@@ -82,29 +99,17 @@ class SupabaseScriptDataSourceImpl implements SupabaseScriptDataSource {
   @override
   Future<void> saveScripts(List<Map<String, dynamic>> scripts) async {
     try {
-      logger.i('=== SAVING SCRIPTS TO SUPABASE ===');
-      logger.i('Total scripts to save: ${scripts.length}');
-
-      if (scripts.isNotEmpty) {
-        logger.i('First script sample:');
-        logger.i('  - id: ${scripts.first['id']}');
-        logger.i('  - user_id: ${scripts.first['user_id']}');
-        logger.i('  - day_number: ${scripts.first['day_number']}');
-        logger.i('  - script_type: ${scripts.first['script_type']}');
-        logger.i(
-          '  - script_json keys: ${(scripts.first['script_json'] as Map?)?.keys.toList()}',
-        );
-      }
-
-      await client
-          .from(AppConstants.dailyScriptsTable)
-          .upsert(scripts, onConflict: 'user_id,day_number')
-          .timeout(_apiTimeout);
-
-      logger.i('=== SCRIPTS SAVED TO SUPABASE SUCCESSFULLY ===');
+      logger.i('Saving ${scripts.length} scripts to Supabase');
+      await _runProtected(
+        (c) => c
+            .from(AppConstants.dailyScriptsTable)
+            .upsert(scripts, onConflict: 'user_id,day_number'),
+      );
+      logger.i('Scripts saved to Supabase successfully');
+    } on AppException {
+      rethrow;
     } catch (e) {
-      logger.e('=== FAILED TO SAVE SCRIPTS TO SUPABASE ===');
-      logger.e('Error: $e');
+      logger.e('Failed to save scripts to Supabase', e);
       throw ServerException(
         message: 'Failed to save scripts',
         originalError: e,
@@ -116,13 +121,15 @@ class SupabaseScriptDataSourceImpl implements SupabaseScriptDataSource {
   Future<void> deleteScripts(String userId) async {
     try {
       logger.i('Deleting scripts for user $userId');
-      await client
-          .from(AppConstants.dailyScriptsTable)
-          .delete()
-          .eq('user_id', userId)
-          .timeout(_apiTimeout);
-
+      await _runProtected(
+        (c) => c
+            .from(AppConstants.dailyScriptsTable)
+            .delete()
+            .eq('user_id', userId),
+      );
       logger.i('Scripts deleted successfully');
+    } on AppException {
+      rethrow;
     } catch (e) {
       logger.e('Error deleting scripts', e);
       throw ServerException(

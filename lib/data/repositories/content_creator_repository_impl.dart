@@ -1,17 +1,18 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:dartz/dartz.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/error/exceptions.dart' as app;
 import '../../core/error/failures.dart';
+import '../../core/network/supabase_request_guard.dart';
 import '../../core/utils/logger.dart';
 import '../../core/utils/spoken_language_detector.dart';
 import '../../domain/entities/content_script.dart';
 import '../../domain/repositories/content_creator_repository.dart';
+import '../../services/video_storage_service.dart';
 import '../datasources/local/hive_content_scripts_datasource.dart';
 import '../datasources/remote/supabase_content_scripts_datasource.dart';
 
@@ -28,18 +29,62 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
   final SupabaseContentScriptsDataSource remoteDataSource;
   final HiveContentScriptsDataSource? localDataSource;
   final SupabaseClient? _supabaseClient;
+  final SupabaseRequestGuard? _guard;
+  final VideoStorageService? _videoStorageService;
   final Uuid _uuid = const Uuid();
 
   ContentCreatorRepositoryImpl({
     required this.remoteDataSource,
     this.localDataSource,
     SupabaseClient? supabaseClient,
-  }) : _supabaseClient = supabaseClient;
+    SupabaseRequestGuard? guard,
+    VideoStorageService? videoStorageService,
+  })  : _supabaseClient = supabaseClient,
+        _guard = guard,
+        _videoStorageService = videoStorageService;
 
   SupabaseClient get _supabase => _supabaseClient ?? Supabase.instance.client;
 
+  bool _isGuest(String? scopeId) =>
+      scopeId == null ||
+      scopeId.isEmpty ||
+      scopeId == AppConstants.guestScopeId;
+
+  Failure _mapFailure(Object e) {
+    if (e is app.UnauthenticatedException) {
+      return UnauthenticatedFailure(message: e.message);
+    }
+    if (e is app.SessionExpiredException) {
+      return AuthenticationExpiredFailure(message: e.message);
+    }
+    if (e is app.AuthorizationException) {
+      return AuthorizationFailure(message: e.message);
+    }
+    if (e is app.RateLimitException) {
+      return RateLimitFailure(
+        message: e.message,
+        retryAfterSeconds: e.retryAfterSeconds,
+      );
+    }
+    return ServerFailure(message: _cleanErrorMessage(e));
+  }
+
   @override
   Future<Either<Failure, List<ContentScript>>> getScripts(String userId) async {
+    final scopeId = _isGuest(userId) ? AppConstants.guestScopeId : userId;
+
+    // Guest mode: strictly local custom scripts from Hive (zero Supabase calls).
+    if (_isGuest(userId)) {
+      if (localDataSource == null) return const Right([]);
+      try {
+        final local = await localDataSource!.getScripts(scopeId);
+        local.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return Right(local);
+      } catch (e) {
+        return Left(CacheFailure(message: 'Failed to load local scripts: $e'));
+      }
+    }
+
     try {
       final scripts = await remoteDataSource.getScripts(userId);
       scripts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -71,25 +116,46 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
           }
         } catch (_) {}
       }
-      return Left(ServerFailure(message: 'Failed to load scripts: $e'));
+      return Left(_mapFailure(e));
     }
   }
 
   @override
-  Future<Either<Failure, ContentScript?>> getScriptById(String scriptId) async {
+  Future<Either<Failure, ContentScript?>> getScriptById(
+    String scriptId, {
+    String? scopeId,
+  }) async {
+    if (_isGuest(scopeId)) {
+      try {
+        return Right(
+          await localDataSource?.getScriptById(
+            scriptId,
+            scopeId: AppConstants.guestScopeId,
+          ),
+        );
+      } catch (e) {
+        return Left(CacheFailure(message: 'Failed to load script: $e'));
+      }
+    }
+
     try {
       final script = await remoteDataSource.getScriptById(scriptId);
       if (script != null) return Right(script);
       if (localDataSource != null) {
-        return Right(await localDataSource!.getScriptById(scriptId));
+        return Right(
+          await localDataSource!.getScriptById(scriptId, scopeId: scopeId),
+        );
       }
       return const Right(null);
     } catch (e) {
       if (localDataSource != null) {
-        final cached = await localDataSource!.getScriptById(scriptId);
+        final cached = await localDataSource!.getScriptById(
+          scriptId,
+          scopeId: scopeId,
+        );
         if (cached != null) return Right(cached);
       }
-      return Left(ServerFailure(message: 'Failed to load script: $e'));
+      return Left(_mapFailure(e));
     }
   }
 
@@ -97,28 +163,57 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
   Future<Either<Failure, ContentScript>> saveScript(
     ContentScript script,
   ) async {
+    final updatedScript = script.copyWith(updatedAt: DateTime.now());
+
+    // Guest mode: persist user-written custom script locally under 'guest' scope.
+    if (_isGuest(script.userId)) {
+      try {
+        final guestScript = updatedScript.copyWith(
+          userId: AppConstants.guestScopeId,
+        );
+        await localDataSource?.saveScript(guestScript);
+        return Right(guestScript);
+      } catch (e) {
+        return Left(CacheFailure(message: 'Failed to save local script: $e'));
+      }
+    }
+
     try {
-      final updatedScript = script.copyWith(updatedAt: DateTime.now());
       final savedScript = await remoteDataSource.saveScript(updatedScript);
       try {
         await localDataSource?.saveScript(savedScript);
       } catch (_) {}
       return Right(savedScript);
     } catch (e) {
-      return Left(ServerFailure(message: 'Failed to save script: $e'));
+      return Left(_mapFailure(e));
     }
   }
 
   @override
-  Future<Either<Failure, void>> deleteScript(String scriptId) async {
+  Future<Either<Failure, void>> deleteScript(
+    String scriptId, {
+    String? scopeId,
+  }) async {
+    if (_isGuest(scopeId)) {
+      try {
+        await localDataSource?.deleteScript(
+          scriptId,
+          scopeId: AppConstants.guestScopeId,
+        );
+        return const Right(null);
+      } catch (e) {
+        return Left(CacheFailure(message: 'Failed to delete local script: $e'));
+      }
+    }
+
     try {
       await remoteDataSource.deleteScript(scriptId);
       try {
-        await localDataSource?.deleteScript(scriptId);
+        await localDataSource?.deleteScript(scriptId, scopeId: scopeId);
       } catch (_) {}
       return const Right(null);
     } catch (e) {
-      return Left(ServerFailure(message: 'Failed to delete script: $e'));
+      return Left(_mapFailure(e));
     }
   }
 
@@ -138,6 +233,14 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
     String ctaStyle = 'auto',
     String? customPrompt,
   }) async {
+    if (_isGuest(userId)) {
+      return const Left(
+        UnauthenticatedFailure(
+          message: 'Sign in to generate personalized AI scripts.',
+        ),
+      );
+    }
+
     try {
       final resolvedLangCode =
           (languageCode != null && languageCode.trim().isNotEmpty)
@@ -225,7 +328,7 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
       return Right(saved);
     } catch (e) {
       logger.e('ContentCreator generateScript failed', e);
-      return Left(ServerFailure(message: _cleanErrorMessage(e)));
+      return Left(_mapFailure(e));
     }
   }
 
@@ -234,6 +337,14 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
     required ContentScript script,
     required String instruction,
   }) async {
+    if (_isGuest(script.userId)) {
+      return const Left(
+        UnauthenticatedFailure(
+          message: 'Sign in to refine scripts with AI.',
+        ),
+      );
+    }
+
     try {
       final langCode = script.languageCode ?? 'en';
       final langText = script.questionnaire?['language'] as String?;
@@ -298,7 +409,7 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
       return Right(saved);
     } catch (e) {
       logger.e('ContentCreator refineScript failed', e);
-      return Left(ServerFailure(message: _cleanErrorMessage(e)));
+      return Left(_mapFailure(e));
     }
   }
 
@@ -392,20 +503,35 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
       return Right(idea);
     } catch (e) {
       logger.e('ContentCreator enhanceSpokenIdea failed', e);
-      return Left(ServerFailure(message: _cleanErrorMessage(e)));
+      return Left(_mapFailure(e));
     }
   }
 
   @override
-  Future<Either<Failure, void>> markAsRecorded(String scriptId) async {
+  Future<Either<Failure, void>> markAsRecorded(
+    String scriptId, {
+    String? scopeId,
+  }) async {
+    if (_isGuest(scopeId)) {
+      try {
+        await localDataSource?.markAsRecorded(
+          scriptId,
+          scopeId: AppConstants.guestScopeId,
+        );
+        return const Right(null);
+      } catch (e) {
+        return Left(CacheFailure(message: 'Failed to mark as recorded: $e'));
+      }
+    }
+
     try {
       await remoteDataSource.markAsRecorded(scriptId);
       try {
-        await localDataSource?.markAsRecorded(scriptId);
+        await localDataSource?.markAsRecorded(scriptId, scopeId: scopeId);
       } catch (_) {}
       return const Right(null);
     } catch (e) {
-      return Left(ServerFailure(message: 'Failed to mark as recorded: $e'));
+      return Left(_mapFailure(e));
     }
   }
 
@@ -414,23 +540,14 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
     String userId,
   ) async {
     try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final contentDir = Directory(
-        '${appDir.path}/${AppConstants.contentFolderName}',
-      );
-
-      if (!await contentDir.exists()) {
-        return const Right([]);
+      final scopeId = _isGuest(userId) ? AppConstants.guestScopeId : userId;
+      if (_videoStorageService != null) {
+        final paths = await _videoStorageService.getContentVideoPaths(
+          scopeId: scopeId,
+        );
+        return Right(paths);
       }
-
-      final files =
-          await contentDir
-              .list(recursive: true)
-              .where((entity) => entity is File && entity.path.endsWith('.mp4'))
-              .map((entity) => entity.path)
-              .toList();
-
-      return Right(files);
+      return const Right([]);
     } catch (e) {
       return Left(CacheFailure(message: 'Failed to load videos: $e'));
     }
@@ -439,9 +556,15 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
   Future<Map<String, dynamic>> _invokeGenerateEdge(
     Map<String, dynamic> body,
   ) async {
-    final response = await _supabase.functions
-        .invoke(_functionName, body: body)
-        .timeout(_edgeTimeout);
+    final response = _guard != null
+        ? await _guard.invokeProtectedFunction(
+            _functionName,
+            body: body,
+            timeout: _edgeTimeout,
+          )
+        : await _supabase.functions
+            .invoke(_functionName, body: body)
+            .timeout(_edgeTimeout);
 
     final status = response.status;
     final data = response.data;
@@ -451,6 +574,9 @@ class ContentCreatorRepositoryImpl implements ContentCreatorRepository {
           data is Map && data['error'] != null
               ? data['error'].toString()
               : 'Script service error (HTTP $status)';
+      if (status == 401) throw const app.SessionExpiredException();
+      if (status == 403) throw app.AuthorizationException(message: errMsg);
+      if (status == 429) throw app.RateLimitException(message: errMsg);
       throw Exception(errMsg);
     }
 

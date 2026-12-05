@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/error/exceptions.dart';
+import '../../../core/network/supabase_request_guard.dart';
 import '../../../core/utils/logger.dart';
 import '../../../domain/entities/onboarding_data.dart';
 
@@ -27,19 +28,34 @@ abstract class SupabaseOnboardingDataSource {
 
 class SupabaseOnboardingDataSourceImpl implements SupabaseOnboardingDataSource {
   final SupabaseClient client;
+  final SupabaseRequestGuard? guard;
 
-  SupabaseOnboardingDataSourceImpl({required this.client});
+  SupabaseOnboardingDataSourceImpl({required this.client, this.guard});
 
   @override
   Future<List<OnboardingQuestion>> getQuestions() async {
     try {
       logger.i('Fetching onboarding questions');
 
-      final response = await client
-          .from('onboarding_questions')
-          .select()
-          .eq('is_active', true)
-          .order('order_index');
+      final response = guard != null
+          ? await guard!.execute<dynamic>(
+              policy: ApiAuthPolicy.public,
+              publicOperation: (anonRest) => anonRest
+                  .from('onboarding_questions')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index'),
+              operation: (c) => c
+                  .from('onboarding_questions')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index'),
+            )
+          : await client
+              .from('onboarding_questions')
+              .select()
+              .eq('is_active', true)
+              .order('order_index');
 
       final questions =
           (response as List)
@@ -62,11 +78,25 @@ class SupabaseOnboardingDataSourceImpl implements SupabaseOnboardingDataSource {
     try {
       logger.i('Fetching goal options');
 
-      final response = await client
-          .from('goal_options')
-          .select()
-          .eq('is_active', true)
-          .order('order_index');
+      final response = guard != null
+          ? await guard!.execute<dynamic>(
+              policy: ApiAuthPolicy.public,
+              publicOperation: (anonRest) => anonRest
+                  .from('goal_options')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index'),
+              operation: (c) => c
+                  .from('goal_options')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index'),
+            )
+          : await client
+              .from('goal_options')
+              .select()
+              .eq('is_active', true)
+              .order('order_index');
 
       final goals =
           (response as List).map((e) => GoalOption.fromJson(e)).toList();
@@ -84,11 +114,25 @@ class SupabaseOnboardingDataSourceImpl implements SupabaseOnboardingDataSource {
     try {
       logger.i('Fetching language options');
 
-      final response = await client
-          .from('language_options')
-          .select()
-          .eq('is_active', true)
-          .order('order_index');
+      final response = guard != null
+          ? await guard!.execute<dynamic>(
+              policy: ApiAuthPolicy.public,
+              publicOperation: (anonRest) => anonRest
+                  .from('language_options')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index'),
+              operation: (c) => c
+                  .from('language_options')
+                  .select()
+                  .eq('is_active', true)
+                  .order('order_index'),
+            )
+          : await client
+              .from('language_options')
+              .select()
+              .eq('is_active', true)
+              .order('order_index');
 
       final languages =
           (response as List).map((e) => LanguageOption.fromJson(e)).toList();
@@ -139,12 +183,26 @@ class SupabaseOnboardingDataSourceImpl implements SupabaseOnboardingDataSource {
     try {
       logger.i('Saving onboarding data for user $userId');
 
-      await client.from('user_profiles').upsert({
-        'user_id': userId,
-        ...data.toJson(),
-      });
+      if (guard != null) {
+        await guard!.execute<void>(
+          policy: ApiAuthPolicy.userRequired,
+          operation: (c) async {
+            await c.from('user_profiles').upsert({
+              'user_id': userId,
+              ...data.toJson(),
+            });
+          },
+        );
+      } else {
+        await client.from('user_profiles').upsert({
+          'user_id': userId,
+          ...data.toJson(),
+        });
+      }
 
       logger.i('Onboarding data saved');
+    } on AppException {
+      rethrow;
     } catch (e) {
       logger.e('Error saving onboarding data', e);
       if (e is PostgrestException) {
@@ -166,8 +224,16 @@ class SupabaseOnboardingDataSourceImpl implements SupabaseOnboardingDataSource {
     try {
       logger.i('Fetching onboarding data for user $userId');
 
-      final response =
-          await client
+      final response = guard != null
+          ? await guard!.execute<Map<String, dynamic>?>(
+              policy: ApiAuthPolicy.userRequired,
+              operation: (c) => c
+                  .from('user_profiles')
+                  .select()
+                  .eq('user_id', userId)
+                  .maybeSingle(),
+            )
+          : await client
               .from('user_profiles')
               .select()
               .eq('user_id', userId)
@@ -204,8 +270,21 @@ class SupabaseOnboardingDataSourceImpl implements SupabaseOnboardingDataSource {
       if ((customGoal == null || customGoal.trim().isEmpty) &&
           goalKey.isNotEmpty) {
         try {
-          final goalRow =
-              await client
+          final goalRow = guard != null
+              ? await guard!.execute<Map<String, dynamic>?>(
+                  policy: ApiAuthPolicy.public,
+                  publicOperation: (anonRest) => anonRest
+                      .from('goal_options')
+                      .select('goal_text')
+                      .eq('goal_key', goalKey)
+                      .maybeSingle(),
+                  operation: (c) => c
+                      .from('goal_options')
+                      .select('goal_text')
+                      .eq('goal_key', goalKey)
+                      .maybeSingle(),
+                )
+              : await client
                   .from('goal_options')
                   .select('goal_text')
                   .eq('goal_key', goalKey)
@@ -236,10 +315,22 @@ class SupabaseOnboardingDataSourceImpl implements SupabaseOnboardingDataSource {
     String languageCode,
   ) async {
     try {
-      await client
-          .from('user_profiles')
-          .update({'language_preference': languageCode})
-          .eq('user_id', userId);
+      if (guard != null) {
+        await guard!.execute<void>(
+          policy: ApiAuthPolicy.userRequired,
+          operation: (c) async {
+            await c
+                .from('user_profiles')
+                .update({'language_preference': languageCode})
+                .eq('user_id', userId);
+          },
+        );
+      } else {
+        await client
+            .from('user_profiles')
+            .update({'language_preference': languageCode})
+            .eq('user_id', userId);
+      }
       logger.i('Synced language_preference=$languageCode to Supabase for $userId');
     } catch (e) {
       logger.w('Failed to sync language_preference to Supabase: $e');

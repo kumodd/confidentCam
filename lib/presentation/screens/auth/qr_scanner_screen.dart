@@ -1,10 +1,16 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/config/remote_config_service.dart';
+import '../../../core/di/injection_container.dart';
+import '../../../core/error/exceptions.dart' as app;
+import '../../../core/network/supabase_request_guard.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/logger.dart';
 
@@ -146,12 +152,12 @@ class _QrScannerScreenState extends State<QrScannerScreen>
           iconColor: AppColors.primaryOlive,
           title: 'Camera Access Needed',
           reason:
-              'To scan the QR code on the web portal, ConfidentCam needs to access your camera.\n\n'
+              'To scan the QR code at confidentcreator.app, Confident Creator needs access to your camera.\n\n'
               'The camera is only used while this screen is open — it is never accessed in the background.',
           bulletPoints: [
-            'Reads the QR code displayed on your computer',
-            'Authenticates your web session securely',
-            'Never records or stores any video',
+            'Open confidentcreator.app on your computer and click Web Login',
+            'Select QR Login to show your pairing QR code',
+            'Scan the QR code here — no video is ever recorded or stored',
           ],
           primaryLabel: 'Allow Camera Access',
           primaryAction: _requestPermission,
@@ -165,12 +171,12 @@ class _QrScannerScreenState extends State<QrScannerScreen>
           iconColor: AppColors.warning,
           title: 'Camera Permission Blocked',
           reason:
-              'You previously blocked camera access. To use Web Login, please enable '
-              "camera permission for ConfidentCam in your phone's Settings.",
+              'You previously blocked camera access. To sign in at confidentcreator.app, '
+              "please enable camera permission for Confident Creator in your phone's Settings.",
           bulletPoints: [
             '1. Tap "Open Phone Settings" below',
-            '2. Go to Privacy -> Camera',
-            '3. Enable camera for ConfidentCam',
+            '2. Enable Camera permission for Confident Creator',
+            '3. Open confidentcreator.app -> Web Login -> QR Login',
             '4. Return here and scan the QR code',
           ],
           primaryLabel: 'Open Phone Settings',
@@ -229,102 +235,46 @@ class _QrScannerScreenState extends State<QrScannerScreen>
   }
 
   Widget _buildScanOverlay() {
-    return Center(
-      child: Container(
-        width: 230,
-        height: 230,
-        decoration: BoxDecoration(
-          border: Border.all(color: AppColors.background, width: 2.5),
-          borderRadius: BorderRadius.circular(24),
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final shortestSide = math.min(
+          constraints.maxWidth,
+          constraints.maxHeight,
+        );
+        final frameSize = math.min(230.0, shortestSide * 0.72).clamp(
+          130.0,
+          230.0,
+        );
+        return Center(
+          child: Container(
+            width: frameSize,
+            height: frameSize,
+            decoration: BoxDecoration(
+              border: Border.all(color: AppColors.background, width: 2.5),
+              borderRadius: BorderRadius.circular(24),
+            ),
+          ),
+        );
+      },
     );
   }
 
+  String _resolveWebPortalUrl() {
+    if (sl.isRegistered<RemoteConfigService>()) {
+      return sl<RemoteConfigService>().webPortalUrl;
+    }
+    return 'https://confidentcreator.app';
+  }
+
   Widget _buildBottomPanel() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 22),
-      child: SageCard(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: AppColors.olivePillFill,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.olivePillBorder),
-                  ),
-                  child: Icon(
-                    Icons.qr_code_scanner_rounded,
-                    color: AppColors.primaryOlive,
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Scan Web Portal QR Code',
-                        style: AppTypography.sectionTitle(fontSize: 16.5),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Point your camera at the QR code shown on the web portal.',
-                        style: AppTypography.body(fontSize: 13),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            if (_errorMessage != null) ...[
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.errorTint,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: AppColors.error.withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.error_outline,
-                      color: AppColors.error,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _errorMessage!,
-                        style: AppTypography.body(
-                          color: AppColors.error,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      icon: Icon(
-                        Icons.close,
-                        color: AppColors.error,
-                        size: 18,
-                      ),
-                      onPressed: () => setState(() => _errorMessage = null),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ],
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 2, 18, 16),
+        child: WebLoginInstructionsCard(
+          webPortalUrl: _resolveWebPortalUrl(),
+          errorMessage: _errorMessage,
+          onDismissError: () => setState(() => _errorMessage = null),
         ),
       ),
     );
@@ -380,7 +330,7 @@ class _QrScannerScreenState extends State<QrScannerScreen>
               ),
               const SizedBox(height: 8),
               Text(
-                'You can now use the web portal.',
+                'You are now signed in on confidentcreator.app.',
                 style: AppTypography.body(),
                 textAlign: TextAlign.center,
               ),
@@ -517,7 +467,7 @@ class _QrScannerScreenState extends State<QrScannerScreen>
     if (barcode == null || barcode.rawValue == null) return;
 
     final rawValue = barcode.rawValue!;
-    logger.d('QR Code scanned: $rawValue');
+    logger.d('QR Code scanned (${rawValue.length} chars)');
 
     try {
       final data = jsonDecode(rawValue);
@@ -566,18 +516,38 @@ class _QrScannerScreenState extends State<QrScannerScreen>
       }
 
       final nowUtc = DateTime.now().toUtc().toIso8601String();
-      final response = await supabase
-          .from('web_sessions')
-          .update({
-            'user_id': userId,
-            'status': 'authenticated',
-            'authenticated_at': nowUtc,
-          })
-          .eq('session_token', sessionToken)
-          .eq('status', 'pending')
-          .gt('expires_at', nowUtc)
-          .select()
-          .maybeSingle();
+      final guard = sl.isRegistered<SupabaseRequestGuard>()
+          ? sl<SupabaseRequestGuard>()
+          : null;
+
+      final response = guard != null
+          ? await guard.execute<Map<String, dynamic>?>(
+              policy: ApiAuthPolicy.userRequired,
+              operation: (c) => c
+                  .from('web_sessions')
+                  .update({
+                    'user_id': userId,
+                    'status': 'authenticated',
+                    'authenticated_at': nowUtc,
+                  })
+                  .eq('session_token', sessionToken)
+                  .eq('status', 'pending')
+                  .gt('expires_at', nowUtc)
+                  .select()
+                  .maybeSingle(),
+            )
+          : await supabase
+              .from('web_sessions')
+              .update({
+                'user_id': userId,
+                'status': 'authenticated',
+                'authenticated_at': nowUtc,
+              })
+              .eq('session_token', sessionToken)
+              .eq('status', 'pending')
+              .gt('expires_at', nowUtc)
+              .select()
+              .maybeSingle();
 
       if (response == null) {
         setState(() {
@@ -599,6 +569,16 @@ class _QrScannerScreenState extends State<QrScannerScreen>
       if (mounted) {
         Navigator.of(context).pop(true);
       }
+    } on app.SessionExpiredException {
+      setState(() {
+        _isProcessing = false;
+        _errorMessage = 'Your session expired. Please sign in again.';
+      });
+    } on app.UnauthenticatedException {
+      setState(() {
+        _isProcessing = false;
+        _errorMessage = 'You must be logged in to authenticate web sessions.';
+      });
     } catch (e) {
       logger.e('Failed to authenticate web session', e);
       setState(() {
@@ -606,5 +586,230 @@ class _QrScannerScreenState extends State<QrScannerScreen>
         _errorMessage = 'Failed to authenticate. Please try again.';
       });
     }
+  }
+}
+
+/// Instructions card shown below the live QR viewfinder explaining how to open
+/// the web login page at `confidentcreator.app` and display the QR code.
+class WebLoginInstructionsCard extends StatelessWidget {
+  final String webPortalUrl;
+  final String? errorMessage;
+  final VoidCallback? onDismissError;
+
+  const WebLoginInstructionsCard({
+    super.key,
+    this.webPortalUrl = 'https://confidentcreator.app',
+    this.errorMessage,
+    this.onDismissError,
+  });
+
+  String get _displayHost {
+    final uri = Uri.tryParse(webPortalUrl);
+    if (uri != null && uri.host.isNotEmpty) {
+      return uri.host;
+    }
+    return 'confidentcreator.app';
+  }
+
+  void _copyUrl(BuildContext context) {
+    Clipboard.setData(ClipboardData(text: webPortalUrl));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Copied $_displayHost to clipboard'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final host = _displayHost;
+    return SageCard(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: AppColors.olivePillFill,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.olivePillBorder),
+                ),
+                child: Icon(
+                  Icons.qr_code_scanner_rounded,
+                  color: AppColors.primaryOlive,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'How to access Web Login',
+                      style: AppTypography.sectionTitle(fontSize: 15.5),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    InkWell(
+                      onTap: () => _copyUrl(context),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.language_rounded,
+                              size: 13.5,
+                              color: AppColors.primaryOlive,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                host,
+                                style: AppTypography.bodyStrong(
+                                  fontSize: 12.5,
+                                  color: AppColors.primaryOlive,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Icon(
+                              Icons.copy_rounded,
+                              size: 13,
+                              color: AppColors.secondaryText,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 18),
+          _InstructionStepRow(
+            stepNumber: '1',
+            text: 'Visit $host on your computer or tablet browser.',
+          ),
+          const SizedBox(height: 7),
+          const _InstructionStepRow(
+            stepNumber: '2',
+            text: 'Click "Web Login" and choose the "QR Login" tab.',
+          ),
+          const SizedBox(height: 7),
+          const _InstructionStepRow(
+            stepNumber: '3',
+            text: 'Point your camera at the QR code on screen to sign in.',
+          ),
+          if (errorMessage != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.errorTint,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppColors.error.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    color: AppColors.error,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      errorMessage!,
+                      style: AppTypography.body(
+                        color: AppColors.error,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                  if (onDismissError != null)
+                    IconButton(
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: Icon(
+                        Icons.close,
+                        color: AppColors.error,
+                        size: 18,
+                      ),
+                      onPressed: onDismissError,
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _InstructionStepRow extends StatelessWidget {
+  final String stepNumber;
+  final String text;
+
+  const _InstructionStepRow({
+    required this.stepNumber,
+    required this.text,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 20,
+          height: 20,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: AppColors.olivePillFill,
+            shape: BoxShape.circle,
+            border: Border.all(color: AppColors.olivePillBorder),
+          ),
+          child: Text(
+            stepNumber,
+            style: AppTypography.bodyStrong(
+              fontSize: 11,
+              color: AppColors.primaryOlive,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              text,
+              style: AppTypography.body(
+                fontSize: 12.5,
+                color: AppColors.primaryText,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }

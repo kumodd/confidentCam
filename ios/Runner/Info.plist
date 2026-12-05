@@ -49,5 +49,18 @@
 	<string>ConfidentCam uses speech recognition to automatically scroll the teleprompter as you speak your script.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>io.confidentcam.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>io.confidentcam.app</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -7,7 +5,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_easyloading/flutter_easyloading.dart';
 import 'package:country_code_picker/country_code_picker.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/config/app_config.dart';
@@ -44,7 +41,6 @@ class _LoginScreenState extends State<LoginScreen>
 
   late final TapGestureRecognizer _termsTapRecognizer;
   late final TapGestureRecognizer _privacyTapRecognizer;
-  StreamSubscription<sb.AuthState>? _oauthSubscription;
 
   bool get _enablePhoneAuth =>
       _remoteConfig?.enablePhoneAuth ?? AppConfig.enablePhoneAuth;
@@ -68,16 +64,6 @@ class _LoginScreenState extends State<LoginScreen>
       _remoteConfig!.addListener(_onRemoteConfigChanged);
       // Always pull latest auth activation flags when entering LoginScreen.
       _remoteConfig!.refresh(force: true);
-    }
-    if (sl.isRegistered<sb.SupabaseClient>()) {
-      _oauthSubscription = sl<sb.SupabaseClient>().auth.onAuthStateChange
-          .listen((data) {
-            if (!mounted) return;
-            if (data.event == sb.AuthChangeEvent.signedIn &&
-                (ModalRoute.of(context)?.isCurrent ?? false)) {
-              context.read<AuthBloc>().add(const SessionCheckRequested());
-            }
-          });
     }
     _tabCount = _getEnabledTabCount();
     _tabController = TabController(length: _tabCount, vsync: this);
@@ -110,7 +96,6 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   void dispose() {
     _remoteConfig?.removeListener(_onRemoteConfigChanged);
-    _oauthSubscription?.cancel();
     _tabController.dispose();
     _phoneController.dispose();
     _emailController.dispose();

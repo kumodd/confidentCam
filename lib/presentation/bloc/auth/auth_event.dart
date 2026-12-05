@@ -39,17 +39,49 @@ class ResendOtpRequested extends AuthEvent {
   List<Object?> get props => [phone];
 }
 
-/// Check existing session on app start
+/// Check existing encrypted session on app start.
+/// Restores [AuthSuccess] if valid, or enters [AuthGuest] if none exists.
 class SessionCheckRequested extends AuthEvent {
   const SessionCheckRequested();
 }
 
-/// Request logout
+/// Quietly revalidate an offline-cached session when connectivity returns.
+class AuthRevalidateSessionRequested extends AuthEvent {
+  const AuthRevalidateSessionRequested();
+}
+
+/// Dispatched when a protected API receives an unrecoverable HTTP 401.
+class AuthSessionExpiredDetected extends AuthEvent {
+  final String? reason;
+
+  const AuthSessionExpiredDetected({this.reason});
+
+  @override
+  List<Object?> get props => [reason];
+}
+
+/// Transition cleanly from [AuthSessionExpired] (or transient auth prompt) to [AuthGuest].
+class ContinueAsGuestRequested extends AuthEvent {
+  const ContinueAsGuestRequested();
+}
+
+/// Reset transient auth-form state (e.g., when contextual login sheet is dismissed).
+class AuthFlowResetRequested extends AuthEvent {
+  const AuthFlowResetRequested();
+}
+
+/// Dispatched internally when Supabase `onAuthStateChange` reports an external
+/// sign-in (such as a Google OAuth deep-link callback).
+class AuthExternalSignedInDetected extends AuthEvent {
+  const AuthExternalSignedInDetected();
+}
+
+/// Request logout (returns user to Guest mode).
 class LogoutRequested extends AuthEvent {
   const LogoutRequested();
 }
 
-/// Request account deletion
+/// Request account deletion (returns user to Guest mode on success).
 class AccountDeletionRequested extends AuthEvent {
   const AccountDeletionRequested();
 }

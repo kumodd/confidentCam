@@ -1,5 +1,6 @@
 import 'package:dartz/dartz.dart';
 
+import '../../core/constants/app_constants.dart';
 import '../../core/error/exceptions.dart';
 import '../../core/error/failures.dart';
 import '../../core/network/network_info.dart';
@@ -12,7 +13,8 @@ import '../datasources/remote/supabase_progress_datasource.dart';
 import '../models/daily_completion_model.dart';
 import '../models/user_progress_model.dart';
 
-/// Implementation of ProgressRepository with offline-first support.
+/// Implementation of ProgressRepository with Guest-First local mode and
+/// scope-isolated offline-first support for authenticated users.
 class ProgressRepositoryImpl implements ProgressRepository {
   final SupabaseProgressDataSource remoteDataSource;
   final HiveProgressDataSource localDataSource;
@@ -24,10 +26,40 @@ class ProgressRepositoryImpl implements ProgressRepository {
     required this.networkInfo,
   });
 
+  bool _isGuest(String userId) =>
+      userId.isEmpty || userId == AppConstants.guestScopeId;
+
+  Failure _mapException(Object e, String fallbackMessage) {
+    if (e is UnauthenticatedException) {
+      return UnauthenticatedFailure(message: e.message);
+    }
+    if (e is SessionExpiredException) {
+      return AuthenticationExpiredFailure(message: e.message);
+    }
+    if (e is AuthorizationException) {
+      return AuthorizationFailure(message: e.message);
+    }
+    if (e is ServerException) {
+      return ServerFailure(message: e.message, code: e.code);
+    }
+    return ServerFailure(message: fallbackMessage);
+  }
+
   @override
   Future<Either<Failure, UserProgress>> getProgress(String userId) async {
+    final scopeId = _isGuest(userId) ? AppConstants.guestScopeId : userId;
+
     try {
-      // Try to get from remote if online
+      // Guest mode: strictly local Hive progress, zero network calls.
+      if (_isGuest(userId)) {
+        final cached = await localDataSource.getProgress(scopeId);
+        if (cached != null) {
+          return Right(UserProgressModel.fromHiveJson(scopeId, cached));
+        }
+        return Right(UserProgressModel.initial(scopeId));
+      }
+
+      // Authenticated: try remote if online
       if (await networkInfo.isConnected) {
         try {
           final data = await remoteDataSource.getProgress(userId);
@@ -37,10 +69,9 @@ class ProgressRepositoryImpl implements ProgressRepository {
               final rawCompletions = await remoteDataSource.getCompletions(
                 userId,
               );
-              completions =
-                  rawCompletions
-                      .map((json) => DailyCompletionModel.fromJson(json))
-                      .toList();
+              completions = rawCompletions
+                  .map((json) => DailyCompletionModel.fromJson(json))
+                  .toList();
             } catch (e) {
               logger.w('Completions fetch notice (non-fatal): $e');
             }
@@ -48,26 +79,26 @@ class ProgressRepositoryImpl implements ProgressRepository {
               data,
               completedDays: completions,
             );
-            // Cache locally
-            await localDataSource.cacheProgress(data);
+            await localDataSource.cacheProgress(data, scopeId: scopeId);
             return Right(progress);
           }
+        } on SessionExpiredException {
+          // Serve cached progress cleanly while AuthBloc surfaces re-auth.
+          logger.w('Session expired fetching remote progress; serving cache');
         } catch (e) {
           logger.w('Failed to get remote progress, falling back to cache', e);
         }
       }
 
-      // Fallback to local cache
-      final cached = await localDataSource.getProgress();
+      final cached = await localDataSource.getProgress(scopeId);
       if (cached != null) {
         return Right(UserProgressModel.fromHiveJson(userId, cached));
       }
 
-      // Return initial progress if nothing cached
       return Right(UserProgressModel.initial(userId));
     } catch (e) {
       logger.e('Error getting progress', e);
-      return Right(UserProgressModel.initial(userId));
+      return Right(UserProgressModel.initial(scopeId));
     }
   }
 
@@ -77,13 +108,14 @@ class ProgressRepositoryImpl implements ProgressRepository {
     required int warmupIndex,
     required String videoPath,
   }) async {
+    final scopeId = _isGuest(userId) ? AppConstants.guestScopeId : userId;
+
     try {
-      final progressResult = await getProgress(userId);
+      final progressResult = await getProgress(scopeId);
 
       return progressResult.fold((failure) => Left(failure), (
         currentProgress,
       ) async {
-        // Update progress based on warmup index
         Map<String, dynamic> updateData;
 
         switch (warmupIndex) {
@@ -105,6 +137,14 @@ class ProgressRepositoryImpl implements ProgressRepository {
             );
         }
 
+        // Guest mode: persist warmup completion strictly locally (zero remote calls).
+        if (_isGuest(userId)) {
+          final cached = await localDataSource.getProgress(scopeId) ?? {};
+          cached.addAll(updateData);
+          await localDataSource.cacheProgress(cached, scopeId: scopeId);
+          return Right(UserProgressModel.fromHiveJson(scopeId, cached));
+        }
+
         if (await networkInfo.isConnected) {
           try {
             final updated = await remoteDataSource.updateProgress(
@@ -112,24 +152,22 @@ class ProgressRepositoryImpl implements ProgressRepository {
               updateData,
             );
             final progress = UserProgressModel.fromJson(updated);
-            await localDataSource.cacheProgress(updated);
+            await localDataSource.cacheProgress(updated, scopeId: scopeId);
             return Right(progress);
-          } on ServerException catch (e) {
-            return Left(ServerFailure(message: e.message));
+          } on AppException catch (e) {
+            return Left(_mapException(e, 'Failed to complete warmup'));
           }
         } else {
-          // Queue for sync and update local
           await localDataSource.addToOfflineQueue({
             'action': 'complete_warmup',
             'user_id': userId,
             'warmup_index': warmupIndex,
             'video_path': videoPath,
-          });
+          }, scopeId: scopeId);
 
-          // Update local cache
-          final cached = await localDataSource.getProgress() ?? {};
+          final cached = await localDataSource.getProgress(scopeId) ?? {};
           cached.addAll(updateData);
-          await localDataSource.cacheProgress(cached);
+          await localDataSource.cacheProgress(cached, scopeId: scopeId);
 
           return Right(UserProgressModel.fromHiveJson(userId, cached));
         }
@@ -148,6 +186,15 @@ class ProgressRepositoryImpl implements ProgressRepository {
     required int durationSeconds,
     required List<String> checklistResponses,
   }) async {
+    // 30-Day Challenge requires authentication (per product requirement: login after warmup).
+    if (_isGuest(userId)) {
+      return const Left(
+        UnauthenticatedFailure(
+          message: 'Sign in to unlock and track your 30-day challenge.',
+        ),
+      );
+    }
+
     try {
       final progressResult = await getProgress(userId);
 
@@ -157,7 +204,6 @@ class ProgressRepositoryImpl implements ProgressRepository {
         final now = DateTime.now();
         final today = DateTime(now.year, now.month, now.day);
 
-        // Calculate new streak
         int newStreak = 1;
         if (currentProgress.lastCompletedDate != null) {
           final lastDate = currentProgress.lastCompletedDate!;
@@ -170,19 +216,17 @@ class ProgressRepositoryImpl implements ProgressRepository {
           } else if (lastDate.year == today.year &&
               lastDate.month == today.month &&
               lastDate.day == today.day) {
-            newStreak = currentProgress.streak; // Already completed today
+            newStreak = currentProgress.streak;
           }
         }
 
-        final longestStreak =
-            newStreak > currentProgress.longestStreak
-                ? newStreak
-                : currentProgress.longestStreak;
+        final longestStreak = newStreak > currentProgress.longestStreak
+            ? newStreak
+            : currentProgress.longestStreak;
 
-        final nextCurrentDay =
-            dayNumber > currentProgress.currentDay
-                ? dayNumber
-                : currentProgress.currentDay;
+        final nextCurrentDay = dayNumber > currentProgress.currentDay
+            ? dayNumber
+            : currentProgress.currentDay;
 
         final updateData = <String, dynamic>{
           'current_day': nextCurrentDay,
@@ -190,13 +234,11 @@ class ProgressRepositoryImpl implements ProgressRepository {
           'streak_count': newStreak,
           'longest_streak': longestStreak,
           'last_completion_date': today.toIso8601String().split('T')[0],
-          // Keep warmups marked complete whenever any challenge day is completed
           'warmup_0_done': true,
           'warmup_1_done': true,
           'warmup_2_done': true,
         };
 
-        // Add challenge completed if day 30
         if (dayNumber == 30) {
           updateData['challenge_completed_at'] = now.toIso8601String();
         }
@@ -212,35 +254,29 @@ class ProgressRepositoryImpl implements ProgressRepository {
 
         if (await networkInfo.isConnected) {
           try {
-            // Create completion record
             await remoteDataSource.createCompletion(completionData);
-
-            // Update progress
             final updated = await remoteDataSource.updateProgress(
               userId,
               updateData,
             );
             final progress = UserProgressModel.fromJson(updated);
-            await localDataSource.cacheProgress(updated);
-
+            await localDataSource.cacheProgress(updated, scopeId: userId);
             return Right(progress);
-          } on ServerException catch (e) {
-            return Left(ServerFailure(message: e.message));
+          } on AppException catch (e) {
+            return Left(_mapException(e, 'Failed to complete day'));
           }
         } else {
-          // Queue for sync
           await localDataSource.addToOfflineQueue({
             'action': 'complete_day',
             'user_id': userId,
             'day_number': dayNumber,
             'completion_data': completionData,
             'progress_update': updateData,
-          });
+          }, scopeId: userId);
 
-          // Update local cache
-          final cached = await localDataSource.getProgress() ?? {};
+          final cached = await localDataSource.getProgress(userId) ?? {};
           cached.addAll(updateData);
-          await localDataSource.cacheProgress(cached);
+          await localDataSource.cacheProgress(cached, scopeId: userId);
 
           return Right(UserProgressModel.fromHiveJson(userId, cached));
         }
@@ -255,8 +291,11 @@ class ProgressRepositoryImpl implements ProgressRepository {
   Future<Either<Failure, List<DailyCompletion>>> getCompletions(
     String userId,
   ) async {
+    if (_isGuest(userId)) {
+      return const Right([]);
+    }
     if (!await networkInfo.isConnected) {
-      return const Right([]); // Could cache completions but not critical
+      return const Right([]);
     }
 
     try {
@@ -264,9 +303,9 @@ class ProgressRepositoryImpl implements ProgressRepository {
       final completions =
           data.map((json) => DailyCompletionModel.fromJson(json)).toList();
       return Right(completions);
-    } on ServerException catch (e) {
-      logger.e('Server error getting completions', e);
-      return Left(ServerFailure(message: e.message));
+    } on AppException catch (e) {
+      logger.e('Error getting completions', e);
+      return Left(_mapException(e, 'Failed to fetch completions'));
     } catch (e) {
       logger.e('Error getting completions', e);
       return const Right([]);
@@ -278,6 +317,9 @@ class ProgressRepositoryImpl implements ProgressRepository {
     String userId,
     int dayNumber,
   ) async {
+    if (_isGuest(userId)) {
+      return const Right(null);
+    }
     if (!await networkInfo.isConnected) {
       return const Right(null);
     }
@@ -297,26 +339,34 @@ class ProgressRepositoryImpl implements ProgressRepository {
 
   @override
   Future<Either<Failure, UserProgress>> updateStreak(String userId) async {
-    // This is typically called on app start to check/reset streak
     return getProgress(userId);
   }
 
   @override
-  Future<Either<Failure, void>> syncOfflineProgress() async {
+  Future<Either<Failure, void>> syncOfflineProgress({String? userId}) async {
+    // Never fire background sync calls in Guest mode.
+    if (userId == null || _isGuest(userId)) {
+      return const Right(null);
+    }
     if (!await networkInfo.isConnected) {
       return const Left(NetworkFailure());
     }
 
     try {
-      final queue = await localDataSource.getOfflineQueue();
+      final queue = await localDataSource.getOfflineQueue(userId);
+      if (queue.isEmpty) return const Right(null);
+
+      final remaining = <Map<String, dynamic>>[];
 
       for (final action in queue) {
-        final actionType = action['action'] as String;
+        final actionType = action['action'] as String?;
+        final actionUserId = action['user_id'] as String?;
+        // Safety guard: never replay another account's queued actions.
+        if (actionUserId != userId) continue;
 
         try {
           switch (actionType) {
             case 'complete_warmup':
-              final userId = action['user_id'] as String;
               final warmupIndex = action['warmup_index'] as int;
               final updateData = <String, dynamic>{};
 
@@ -333,22 +383,27 @@ class ProgressRepositoryImpl implements ProgressRepository {
 
             case 'complete_day':
               final completionData =
-                  action['completion_data'] as Map<String, dynamic>;
+                  Map<String, dynamic>.from(action['completion_data'] as Map);
               final progressUpdate =
-                  action['progress_update'] as Map<String, dynamic>;
-              final userId = action['user_id'] as String;
+                  Map<String, dynamic>.from(action['progress_update'] as Map);
 
               await remoteDataSource.createCompletion(completionData);
               await remoteDataSource.updateProgress(userId, progressUpdate);
               break;
           }
+        } on SessionExpiredException {
+          remaining.add(action);
+          break; // Stop retrying until user re-authenticates.
         } catch (e) {
           logger.e('Error syncing action: $actionType', e);
-          // Continue with other actions
+          remaining.add(action);
         }
       }
 
-      await localDataSource.clearOfflineQueue();
+      await localDataSource.clearOfflineQueue(userId);
+      for (final item in remaining) {
+        await localDataSource.addToOfflineQueue(item, scopeId: userId);
+      }
       return const Right(null);
     } catch (e) {
       logger.e('Error syncing offline progress', e);

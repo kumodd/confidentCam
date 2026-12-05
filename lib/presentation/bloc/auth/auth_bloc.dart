@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
+import '../../../core/auth/auth_status.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/error/failures.dart' show Failure;
 import '../../../core/utils/logger.dart';
@@ -8,12 +12,23 @@ import '../../../domain/repositories/auth_repository.dart';
 import 'auth_event.dart';
 import 'auth_state.dart';
 
-/// BLoC for handling authentication flow.
+/// BLoC for handling Guest-First authentication lifecycle across 5 states:
+/// `initializing`, `guest`, `authenticated`, `sessionExpired`, `loggingOut`.
 class AuthBloc extends Bloc<AuthEvent, AuthState> {
   final AuthRepository authRepository;
+  StreamSubscription<sb.AuthState>? _authChangeSub;
+  bool _isRevalidating = false;
 
-  AuthBloc({required this.authRepository}) : super(const AuthInitial()) {
+  AuthBloc({
+    required this.authRepository,
+    Stream<sb.AuthState>? authStateChanges,
+  }) : super(const AuthInitial()) {
     on<SessionCheckRequested>(_onSessionCheck);
+    on<AuthRevalidateSessionRequested>(_onRevalidateSession);
+    on<AuthSessionExpiredDetected>(_onSessionExpiredDetected);
+    on<ContinueAsGuestRequested>(_onContinueAsGuest);
+    on<AuthFlowResetRequested>(_onFlowReset);
+    on<AuthExternalSignedInDetected>(_onExternalSignedIn);
     on<PhoneSubmitted>(_onPhoneSubmitted);
     on<OtpSubmitted>(_onOtpSubmitted);
     on<ResendOtpRequested>(_onResendOtp);
@@ -26,24 +41,55 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<ResendEmailOtpRequested>(_onResendEmailOtp);
     on<DisplayNameLocallyUpdated>(_onDisplayNameLocallyUpdated);
     on<GoogleSignInRequested>(_onGoogleSignInRequested);
+
+    if (authStateChanges != null) {
+      _authChangeSub = authStateChanges.listen(_handleSupabaseAuthEvent);
+    }
+  }
+
+  void _handleSupabaseAuthEvent(sb.AuthState data) {
+    if (isClosed) return;
+    if (data.event == sb.AuthChangeEvent.signedIn &&
+        data.session != null &&
+        !state.isAuthenticated) {
+      // Handles Google OAuth deep-link return regardless of which screen is open.
+      add(const AuthExternalSignedInDetected());
+    } else if (data.event == sb.AuthChangeEvent.signedOut &&
+        state.isAuthenticated &&
+        state.status != AuthStatus.loggingOut) {
+      // External revocation / sign-out without user pressing logout.
+      add(const AuthSessionExpiredDetected(
+        reason: 'Your session ended. Sign in again to continue syncing.',
+      ));
+    }
+  }
+
+  AuthStatus get _baseFlowStatus {
+    final s = state.status;
+    if (s == AuthStatus.sessionExpired) return AuthStatus.sessionExpired;
+    return AuthStatus.guest;
   }
 
   Future<void> _onGoogleSignInRequested(
     GoogleSignInRequested event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    final prev = _baseFlowStatus;
+    emit(AuthLoading(previousStatus: prev));
     final result = await authRepository.signInWithGoogle();
     result.fold(
       (failure) {
         logger.e('Google sign-in failed: ${failure.message}');
-        emit(AuthFailure(message: failure.message));
+        emit(AuthFailure(message: failure.message, previousStatus: prev));
       },
       (_) {
         logger.i('Google OAuth browser flow launched');
-        // Return to idle logged-out state until the OAuth callback arrives and
-        // triggers SessionCheckRequested.
-        emit(const AuthLoggedOut());
+        // Stay in guest/expired until the deep-link callback triggers signedIn.
+        if (prev == AuthStatus.sessionExpired) {
+          emit(const AuthSessionExpired());
+        } else {
+          emit(const AuthGuest());
+        }
       },
     );
   }
@@ -58,6 +104,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         AuthSuccess(
           user: current.user.copyWith(displayName: event.displayName),
           isNewUser: false,
+          isOfflineCached: current.isOfflineCached,
         ),
       );
     }
@@ -67,38 +114,148 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     SessionCheckRequested event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    if (state is! AuthInitial) {
+      emit(AuthLoading(previousStatus: state.status));
+    }
 
     final result = await authRepository.checkSession();
 
     result.fold(
       (failure) {
-        logger.d('No active session');
-        emit(const AuthLoggedOut());
+        logger.i('No active session — initializing app in Guest mode');
+        emit(const AuthGuest());
       },
       (user) {
-        logger.i('Session restored for user ${user.id}');
-        emit(AuthSuccess(user: user, isNewUser: false));
+        final isOffline = authRepository.isOfflineCachedSession;
+        logger.i(
+          'Session restored for user ${user.id} (offlineCached: $isOffline)',
+        );
+        emit(
+          AuthSuccess(
+            user: user,
+            isNewUser: false,
+            isOfflineCached: isOffline,
+          ),
+        );
       },
     );
+  }
+
+  Future<void> _onExternalSignedIn(
+    AuthExternalSignedInDetected event,
+    Emitter<AuthState> emit,
+  ) async {
+    // Avoid racing with an active OTP verification that is already completing.
+    if (state is AuthVerifying || state.isAuthenticated) return;
+
+    final result = await authRepository.checkSession();
+    result.fold(
+      (failure) {
+        logger.w('External sign-in check failed: ${failure.message}');
+      },
+      (user) {
+        final isNew = (user.displayName == null || user.displayName!.trim().isEmpty);
+        logger.i('External sign-in completed for user ${user.id}');
+        emit(AuthSuccess(user: user, isNewUser: isNew));
+      },
+    );
+  }
+
+  Future<void> _onRevalidateSession(
+    AuthRevalidateSessionRequested event,
+    Emitter<AuthState> emit,
+  ) async {
+    final current = state;
+    if (_isRevalidating || current is! AuthSuccess || !current.isOfflineCached) {
+      return;
+    }
+    _isRevalidating = true;
+    try {
+      final result = await authRepository.checkSession();
+      result.fold(
+        (failure) {
+          logger.w('Offline-cached session failed online revalidation');
+          emit(
+            AuthSessionExpired(
+              previousUserId: current.user.id,
+              message:
+                  'Your session expired while offline. Sign in again to sync your progress.',
+            ),
+          );
+        },
+        (user) {
+          emit(AuthSuccess(user: user, isNewUser: false, isOfflineCached: false));
+        },
+      );
+    } finally {
+      _isRevalidating = false;
+    }
+  }
+
+  void _onSessionExpiredDetected(
+    AuthSessionExpiredDetected event,
+    Emitter<AuthState> emit,
+  ) {
+    // Only transition from an authenticated state (never hijack guest mode).
+    if (!state.isAuthenticated) return;
+    final previousId = state.currentUser?.id;
+    logger.w('Session expired detected for user $previousId');
+    emit(
+      AuthSessionExpired(
+        previousUserId: previousId,
+        message: event.reason ??
+            'Your session has expired. Please sign in again to keep syncing.',
+      ),
+    );
+  }
+
+  Future<void> _onContinueAsGuest(
+    ContinueAsGuestRequested event,
+    Emitter<AuthState> emit,
+  ) async {
+    if (state is AuthSessionExpired) {
+      final prevId = (state as AuthSessionExpired).previousUserId;
+      await authRepository.logout();
+      emit(AuthLoggedOut(previousUserId: prevId));
+      return;
+    }
+    emit(const AuthGuest());
+  }
+
+  void _onFlowReset(
+    AuthFlowResetRequested event,
+    Emitter<AuthState> emit,
+  ) {
+    if (state.isAuthenticated ||
+        state is AuthGuest ||
+        state is AuthSessionExpired ||
+        state is AuthInitial) {
+      return;
+    }
+    if (state.status == AuthStatus.sessionExpired) {
+      emit(const AuthSessionExpired());
+    } else {
+      emit(const AuthGuest());
+    }
   }
 
   Future<void> _onPhoneSubmitted(
     PhoneSubmitted event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    final prev = _baseFlowStatus;
+    emit(AuthLoading(previousStatus: prev));
 
     final result = await authRepository.sendOtp(event.phone);
 
     result.fold(
       (failure) {
         logger.e('Failed to send OTP: ${failure.message}');
-        emit(AuthFailure(message: failure.message));
+        emit(AuthFailure(message: failure.message, previousStatus: prev));
       },
       (_) {
-        logger.i('OTP sent to ${event.phone}');
-        emit(AuthCodeSent(phone: event.phone));
+        logger.i('SMS OTP sent');
+        emit(AuthCodeSent(phone: event.phone, previousStatus: prev));
       },
     );
   }
@@ -107,14 +264,21 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     OtpSubmitted event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthVerifying());
+    final prev = _baseFlowStatus;
+    emit(AuthVerifying(previousStatus: prev));
 
     final result = await authRepository.verifyOtp(event.phone, event.otp);
 
     result.fold(
       (failure) {
         logger.e('OTP verification failed: ${failure.message}');
-        emit(AuthFailure(message: failure.message, previousPhone: event.phone));
+        emit(
+          AuthFailure(
+            message: failure.message,
+            previousPhone: event.phone,
+            previousStatus: prev,
+          ),
+        );
       },
       (data) {
         final (user, isNewUser) = data;
@@ -128,38 +292,48 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     ResendOtpRequested event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    final prev = _baseFlowStatus;
+    emit(AuthLoading(previousStatus: prev));
 
     final result = await authRepository.sendOtp(event.phone);
 
     result.fold(
       (failure) {
         logger.e('Failed to resend OTP: ${failure.message}');
-        emit(AuthFailure(message: failure.message, previousPhone: event.phone));
+        emit(
+          AuthFailure(
+            message: failure.message,
+            previousPhone: event.phone,
+            previousStatus: prev,
+          ),
+        );
       },
       (_) {
-        logger.i('OTP resent to ${event.phone}');
-        emit(AuthCodeSent(phone: event.phone));
+        logger.i('SMS OTP resent');
+        emit(AuthCodeSent(phone: event.phone, previousStatus: prev));
       },
     );
   }
 
   Future<void> _onLogout(LogoutRequested event, Emitter<AuthState> emit) async {
-    emit(const AuthLoading());
+    final previousUserId = state.currentUser?.id;
+    emit(const AuthLoggingOut());
 
     await authRepository.logout();
 
-    // Clear ALL local data to prevent stale data for next user
-    await _clearAllLocalData();
+    // Clear ONLY authenticated user's cached Hive keys (preserving device
+    // preferences and keeping guest scope isolated).
+    await _clearAuthenticatedUserCache(previousUserId);
 
-    logger.i('User logged out, local data cleared');
-    emit(const AuthLoggedOut());
+    logger.i('User logged out — transitioning to Guest mode');
+    emit(AuthLoggedOut(previousUserId: previousUserId));
   }
 
   Future<void> _onDeleteAccount(
     AccountDeletionRequested event,
     Emitter<AuthState> emit,
   ) async {
+    final previousUser = state.currentUser;
     emit(const AuthDeletingAccount());
 
     final result = await authRepository.deleteAccount();
@@ -172,20 +346,29 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
 
     if (failure != null) {
       logger.e('Account deletion failed: ${failure!.message}');
-      emit(AuthFailure(message: failure!.message));
+      emit(
+        AuthFailure(
+          message: failure!.message,
+          previousStatus: previousUser != null
+              ? AuthStatus.authenticated
+              : AuthStatus.guest,
+          preservedUser: previousUser,
+        ),
+      );
       return;
     }
 
-    await _clearAllLocalData();
-    logger.i('Account deleted, local data cleared');
-    emit(const AuthLoggedOut());
+    await _clearAuthenticatedUserCache(previousUser?.id, clearSettings: true);
+    logger.i('Account deleted — transitioning to Guest mode');
+    emit(AuthLoggedOut(previousUserId: previousUser?.id));
   }
 
   Future<void> _onEmailSignUp(
     EmailSignUpRequested event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    final prev = _baseFlowStatus;
+    emit(AuthLoading(previousStatus: prev));
 
     final result = await authRepository.signUpWithEmail(
       event.email,
@@ -196,30 +379,23 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     result.fold(
       (failure) {
         logger.e('Email sign up failed: ${failure.message}');
-        emit(AuthFailure(message: failure.message));
+        emit(AuthFailure(message: failure.message, previousStatus: prev));
       },
       (data) {
         final (user, isNewUser) = data;
         logger.i('Email sign up result. New user: $isNewUser, id: ${user.id}');
 
-        // If the user entity has a valid createdAt that isn't just DateTime.now()
-        // and we got a proper user id, it means Supabase gave us a live session
-        // (email confirmation is disabled in Supabase project settings).
-        // In that case, skip the confirmation screen and go straight to the app.
         final hasLiveSession = user.id.isNotEmpty && user.email != null;
 
-        if (hasLiveSession && !isNewUser) {
-          // Returning user or session without confirmation requirement
-          logger.i('Live session after signup — going to dashboard');
+        if (hasLiveSession) {
           emit(AuthSuccess(user: user, isNewUser: isNewUser));
-        } else if (hasLiveSession && isNewUser) {
-          // New user with live session (confirmation disabled)
-          logger.i('Email confirmation not required — going to dashboard as new user');
-          emit(AuthSuccess(user: user, isNewUser: true));
         } else {
-          // Needs email confirmation
-          logger.i('Email confirmation required for: ${event.email}');
-          emit(EmailConfirmationRequired(email: event.email));
+          emit(
+            EmailConfirmationRequired(
+              email: event.email,
+              previousStatus: prev,
+            ),
+          );
         }
       },
     );
@@ -229,7 +405,8 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     EmailSignInRequested event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    final prev = _baseFlowStatus;
+    emit(AuthLoading(previousStatus: prev));
 
     final result = await authRepository.signInWithEmail(
       event.email,
@@ -239,7 +416,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     result.fold(
       (failure) {
         logger.e('Email sign in failed: ${failure.message}');
-        emit(AuthFailure(message: failure.message));
+        emit(AuthFailure(message: failure.message, previousStatus: prev));
       },
       (data) {
         final (user, isNewUser) = data;
@@ -253,18 +430,25 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     EmailOtpRequested event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    final prev = _baseFlowStatus;
+    emit(AuthLoading(previousStatus: prev));
 
     final result = await authRepository.sendEmailOtp(event.email);
 
     result.fold(
       (failure) {
         logger.e('Failed to send Email OTP: ${failure.message}');
-        emit(AuthFailure(message: failure.message));
+        emit(AuthFailure(message: failure.message, previousStatus: prev));
       },
       (_) {
-        logger.i('Email OTP sent to ${event.email}');
-        emit(AuthCodeSent(phone: event.email, isEmail: true));
+        logger.i('Email OTP sent');
+        emit(
+          AuthCodeSent(
+            phone: event.email,
+            isEmail: true,
+            previousStatus: prev,
+          ),
+        );
       },
     );
   }
@@ -273,14 +457,21 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     EmailOtpSubmitted event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthVerifying());
+    final prev = _baseFlowStatus;
+    emit(AuthVerifying(previousStatus: prev));
 
     final result = await authRepository.verifyEmailOtp(event.email, event.otp);
 
     result.fold(
       (failure) {
         logger.e('Email OTP verification failed: ${failure.message}');
-        emit(AuthFailure(message: failure.message, previousPhone: event.email));
+        emit(
+          AuthFailure(
+            message: failure.message,
+            previousPhone: event.email,
+            previousStatus: prev,
+          ),
+        );
       },
       (data) {
         final (user, isNewUser) = data;
@@ -294,46 +485,68 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     ResendEmailOtpRequested event,
     Emitter<AuthState> emit,
   ) async {
-    emit(const AuthLoading());
+    final prev = _baseFlowStatus;
+    emit(AuthLoading(previousStatus: prev));
 
     final result = await authRepository.sendEmailOtp(event.email);
 
     result.fold(
       (failure) {
         logger.e('Failed to resend Email OTP: ${failure.message}');
-        emit(AuthFailure(message: failure.message, previousPhone: event.email));
+        emit(
+          AuthFailure(
+            message: failure.message,
+            previousPhone: event.email,
+            previousStatus: prev,
+          ),
+        );
       },
       (_) {
-        logger.i('Email OTP resent to ${event.email}');
-        emit(AuthCodeSent(phone: event.email, isEmail: true));
+        logger.i('Email OTP resent');
+        emit(
+          AuthCodeSent(
+            phone: event.email,
+            isEmail: true,
+            previousStatus: prev,
+          ),
+        );
       },
     );
   }
 
-  /// Clear all local Hive data to ensure no stale data persists
-  /// between different user sessions.
-  ///
-  /// NOTE: Recorded videos are intentionally NOT deleted here.
-  /// Videos are stored in the device filesystem (getApplicationDocumentsDirectory)
-  /// and belong to the user's device — they are preserved across logouts and
-  /// account switches by design.
-  Future<void> _clearAllLocalData() async {
+  /// Clear authenticated user's local Hive cache without destroying device
+  /// preferences (teleprompter, camera, reminders, intro-tour flag) or
+  /// leaking any previous user's progress/scripts to the next session.
+  Future<void> _clearAuthenticatedUserCache(
+    String? userId, {
+    bool clearSettings = false,
+  }) async {
     try {
-      final userBoxesToClear = [
+      const guestPrefix = '${AppConstants.guestScopeId}_';
+      final userBoxes = [
         AppConstants.progressBox,
         AppConstants.scriptsBox,
         AppConstants.contentScriptsBox,
         AppConstants.offlineQueueBox,
       ];
 
-      for (final boxName in userBoxesToClear) {
-        if (Hive.isBoxOpen(boxName)) {
-          await Hive.box(boxName).clear();
+      for (final boxName in userBoxes) {
+        if (!Hive.isBoxOpen(boxName)) continue;
+        final box = Hive.box(boxName);
+        final keysToDelete = box.keys.where((k) {
+          final keyStr = k.toString();
+          // Preserve guest-scoped keys if any; wipe authenticated user's keys
+          // and any legacy unscoped keys so Account B never inherits Account A's data.
+          if (keyStr.startsWith(guestPrefix)) return false;
+          if (userId != null && keyStr.startsWith('${userId}_')) return true;
+          return true;
+        }).toList();
+        if (keysToDelete.isNotEmpty) {
+          await box.deleteAll(keysToDelete);
         }
       }
 
-      // Clear user settings while preserving device-level intro tour flag
-      if (Hive.isBoxOpen(AppConstants.settingsBox)) {
+      if (clearSettings && Hive.isBoxOpen(AppConstants.settingsBox)) {
         final settingsBox = Hive.box(AppConstants.settingsBox);
         final hasSeenIntro =
             settingsBox.get(AppConstants.hasSeenIntroOnboardingKey);
@@ -346,10 +559,15 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         }
       }
 
-      logger.i('All user-scoped local Hive boxes cleared');
+      logger.i('Cleared authenticated user Hive cache');
     } catch (e) {
-      logger.e('Error clearing local data: $e');
-      // Non-fatal: auth session is already cleared by repository
+      logger.e('Error clearing authenticated user cache: $e');
     }
+  }
+
+  @override
+  Future<void> close() async {
+    await _authChangeSub?.cancel();
+    return super.close();
   }
 }

@@ -40,6 +40,18 @@ class DailyChallengeBloc
     on<ChecklistSubmitted>(_onChecklistSubmitted);
     on<DayFinalized>(_onDayFinalized);
     on<PreviewTakesRequested>(_onPreviewTakesRequested);
+    on<DailyChallengeReset>(_onReset);
+  }
+
+  void _onReset(
+    DailyChallengeReset event,
+    Emitter<DailyChallengeState> emit,
+  ) {
+    _userId = null;
+    _currentDayNumber = null;
+    _currentScript = null;
+    _takes = [];
+    emit(const DayChallengeInitial());
   }
 
   Future<void> _onDayLoaded(

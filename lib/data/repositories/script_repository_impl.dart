@@ -1,6 +1,7 @@
 import 'package:dartz/dartz.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/constants/app_constants.dart';
 import '../../core/error/failures.dart';
 import '../../core/network/network_info.dart';
 import '../../core/utils/logger.dart';
@@ -10,7 +11,7 @@ import '../datasources/local/hive_scripts_datasource.dart';
 import '../datasources/remote/supabase_script_datasource.dart';
 import '../models/daily_script_model.dart';
 
-/// Implementation of ScriptRepository with caching.
+/// Implementation of ScriptRepository with caching and Guest-First isolation.
 class ScriptRepositoryImpl implements ScriptRepository {
   final SupabaseScriptDataSource remoteDataSource;
   final HiveScriptsDataSource localDataSource;
@@ -23,6 +24,9 @@ class ScriptRepositoryImpl implements ScriptRepository {
     required this.networkInfo,
   });
 
+  bool _isGuest(String userId) =>
+      userId.isEmpty || userId == AppConstants.guestScopeId;
+
   @override
   Future<Either<Failure, List<DailyScript>>> getScripts(String userId) async {
     try {
@@ -34,6 +38,10 @@ class ScriptRepositoryImpl implements ScriptRepository {
             cached.map((json) => DailyScriptModel.fromJson(json)).toList(),
           );
         }
+      }
+
+      if (_isGuest(userId)) {
+        return const Right([]);
       }
 
       // Fetch from remote if online
@@ -69,6 +77,10 @@ class ScriptRepositoryImpl implements ScriptRepository {
       final cached = await localDataSource.getScriptForDay(userId, dayNumber);
       if (cached != null) {
         return Right(DailyScriptModel.fromJson(cached));
+      }
+
+      if (_isGuest(userId)) {
+        return const Right(null);
       }
 
       // Fetch from remote if online
@@ -116,8 +128,8 @@ class ScriptRepositoryImpl implements ScriptRepository {
         scripts.add(script);
       }
 
-      // Save to remote if online
-      if (await networkInfo.isConnected) {
+      // Save to remote if online and authenticated
+      if (!_isGuest(userId) && await networkInfo.isConnected) {
         try {
           await remoteDataSource.saveScripts(scripts);
         } catch (e) {
@@ -339,6 +351,7 @@ class ScriptRepositoryImpl implements ScriptRepository {
 
   @override
   Future<bool> hasRemoteScripts(String userId) async {
+    if (_isGuest(userId)) return false;
     try {
       if (!await networkInfo.isConnected) {
         return false;
@@ -371,9 +384,6 @@ class ScriptRepositoryImpl implements ScriptRepository {
         return const Left(ScriptFailure(message: 'No scripts generated'));
       }
 
-      // Log first script for debugging
-      logger.d('SaveScripts: First script sample: ${scripts.first}');
-
       final formattedScripts = <Map<String, dynamic>>[];
 
       for (int i = 0; i < scripts.length; i++) {
@@ -392,9 +402,8 @@ class ScriptRepositoryImpl implements ScriptRepository {
 
         if (dayNumber == null) {
           logger.e(
-            'SaveScripts: Script $i has invalid dayNumber: $rawDayNumber (${rawDayNumber?.runtimeType})',
+            'SaveScripts: Script $i has invalid dayNumber (${rawDayNumber?.runtimeType})',
           );
-          logger.e('SaveScripts: Full script: $script');
           continue; // Skip invalid scripts
         }
 
@@ -421,8 +430,8 @@ class ScriptRepositoryImpl implements ScriptRepository {
         return const Left(ScriptFailure(message: 'All scripts were invalid'));
       }
 
-      // Save to remote if online
-      if (await networkInfo.isConnected) {
+      // Save to remote if online and authenticated
+      if (!_isGuest(userId) && await networkInfo.isConnected) {
         try {
           logger.d('SaveScripts: Saving to remote...');
           await remoteDataSource.saveScripts(formattedScripts);
@@ -463,7 +472,7 @@ class ScriptRepositoryImpl implements ScriptRepository {
 
       // Sync warmups to Supabase daily_scripts using negative day_number (-1..-3)
       // so personalized warmups survive reinstalls and device switches.
-      if (userId.isNotEmpty && await networkInfo.isConnected) {
+      if (!_isGuest(userId) && await networkInfo.isConnected) {
         try {
           final now = DateTime.now().toIso8601String();
           final rows = <Map<String, dynamic>>[];
@@ -506,7 +515,7 @@ class ScriptRepositoryImpl implements ScriptRepository {
       if (cached != null) return Right(cached);
 
       // Fallback to remote Supabase warmup row (day_number = -(index + 1))
-      if (userId.isNotEmpty && await networkInfo.isConnected) {
+      if (!_isGuest(userId) && await networkInfo.isConnected) {
         try {
           final row = await remoteDataSource.getScriptForDay(
             userId,

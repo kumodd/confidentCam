@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../network/supabase_request_guard.dart';
 import '../utils/logger.dart';
 import 'app_config.dart';
 
@@ -17,6 +18,7 @@ class RemoteConfigService extends ChangeNotifier {
   static const Duration _minRefreshInterval = Duration(seconds: 15);
 
   final SupabaseClient? _client;
+  final SupabaseRequestGuard? _guard;
   final Box? _cacheBox;
 
   Map<String, String> _config = {};
@@ -27,8 +29,10 @@ class RemoteConfigService extends ChangeNotifier {
 
   RemoteConfigService({
     SupabaseClient? client,
+    SupabaseRequestGuard? guard,
     Box? cacheBox,
   })  : _client = client,
+        _guard = guard,
         _cacheBox = cacheBox {
     _loadFromCache();
   }
@@ -40,6 +44,7 @@ class RemoteConfigService extends ChangeNotifier {
     Set<String> inactiveKeys = const {},
     Map<String, bool> flags = const {},
   })  : _client = null,
+        _guard = null,
         _cacheBox = null,
         _config = Map<String, String>.from(config),
         _inactiveKeys = Set<String>.from(inactiveKeys),
@@ -106,16 +111,31 @@ class RemoteConfigService extends ChangeNotifier {
 
     _isRefreshing = true;
     try {
-      final results = await Future.wait<dynamic>([
-        _client
-            .from('app_config')
-            .select('key, value, is_active')
-            .timeout(_fetchTimeout),
-        _client
-            .from('feature_flags')
-            .select('flag_key, is_enabled')
-            .timeout(_fetchTimeout),
-      ]);
+      final results = _guard != null
+          ? await _guard.execute<List<dynamic>>(
+              policy: ApiAuthPolicy.public,
+              timeout: _fetchTimeout,
+              publicOperation: (anonRest) => Future.wait<dynamic>([
+                anonRest.from('app_config').select('key, value, is_active'),
+                anonRest
+                    .from('feature_flags')
+                    .select('flag_key, is_enabled'),
+              ]),
+              operation: (client) => Future.wait<dynamic>([
+                client.from('app_config').select('key, value, is_active'),
+                client.from('feature_flags').select('flag_key, is_enabled'),
+              ]),
+            )
+          : await Future.wait<dynamic>([
+              _client
+                  .from('app_config')
+                  .select('key, value, is_active')
+                  .timeout(_fetchTimeout),
+              _client
+                  .from('feature_flags')
+                  .select('flag_key, is_enabled')
+                  .timeout(_fetchTimeout),
+            ]);
 
       final configRows = results[0] as List<dynamic>;
       final flagRows = results[1] as List<dynamic>;
@@ -293,6 +313,14 @@ class RemoteConfigService extends ChangeNotifier {
         'https://play.google.com/store/apps/details?id=com.confidentcam.confident_cam',
       );
   String get appStoreUrl => _config['app_store_url']?.trim() ?? '';
+  String get supportEmail => _getString(
+        'support_email',
+        'kumod353@gmail.com',
+      );
+  String get webPortalUrl => _getString(
+        'web_portal_url',
+        'https://confidentcreator.app',
+      );
 
   // AI & Monetization tuning from app_config
   String get openAiModel => _getString('openai_model', AppConfig.openAiModel);

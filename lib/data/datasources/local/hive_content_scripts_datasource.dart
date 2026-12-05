@@ -5,24 +5,25 @@ import 'package:hive/hive.dart';
 import '../../../domain/entities/content_script.dart';
 
 /// Local data source for content creator scripts using Hive.
-/// Completely standalone from the existing HiveScriptsDataSource.
+/// Strictly isolated per `scopeId` (`'guest'` or authenticated `userId`).
 abstract class HiveContentScriptsDataSource {
-  /// Get all content scripts for a user.
+  /// Get all content scripts for a scope/user.
   Future<List<ContentScript>> getScripts(String userId);
 
-  /// Get a specific script by ID.
-  Future<ContentScript?> getScriptById(String scriptId);
+  /// Get a specific script by ID within [scopeId].
+  /// When [scopeId] is provided, never scans other users' keys.
+  Future<ContentScript?> getScriptById(String scriptId, {String? scopeId});
 
   /// Save a script (create or update).
   Future<void> saveScript(ContentScript script);
 
-  /// Delete a script by ID.
-  Future<void> deleteScript(String scriptId);
+  /// Delete a script by ID within [scopeId].
+  Future<void> deleteScript(String scriptId, {String? scopeId});
 
-  /// Mark a script as recorded.
-  Future<void> markAsRecorded(String scriptId);
+  /// Mark a script as recorded within [scopeId].
+  Future<void> markAsRecorded(String scriptId, {String? scopeId});
 
-  /// Clear all scripts for a user.
+  /// Clear all scripts for a scope/user.
   Future<void> clearUserScripts(String userId);
 }
 
@@ -32,7 +33,7 @@ class HiveContentScriptsDataSourceImpl implements HiveContentScriptsDataSource {
 
   HiveContentScriptsDataSourceImpl({required this.contentScriptsBox});
 
-  /// Key format: userId_scripts -> JSON list of scripts
+  /// Key format: `${scopeId}_content_scripts` -> JSON list of scripts.
   String _userKey(String userId) => '${userId}_content_scripts';
 
   @override
@@ -53,16 +54,25 @@ class HiveContentScriptsDataSourceImpl implements HiveContentScriptsDataSource {
   }
 
   @override
-  Future<ContentScript?> getScriptById(String scriptId) async {
-    // We need to search through all users - this is a simple implementation
-    final allKeys = contentScriptsBox.keys.whereType<String>().toList();
+  Future<ContentScript?> getScriptById(
+    String scriptId, {
+    String? scopeId,
+  }) async {
+    if (scopeId != null && scopeId.isNotEmpty) {
+      final scripts = await getScripts(scopeId);
+      for (final script in scripts) {
+        if (script.id == scriptId) return script;
+      }
+      return null;
+    }
 
+    // Fallback when caller does not specify scopeId (strictly checks only
+    // existing keys; prefer always passing scopeId from repositories).
+    final allKeys = contentScriptsBox.keys.whereType<String>().toList();
     for (final key in allKeys) {
       if (!key.endsWith('_content_scripts')) continue;
-
       final data = contentScriptsBox.get(key);
       if (data == null) continue;
-
       try {
         final List<dynamic> jsonList = jsonDecode(data as String);
         for (final json in jsonList) {
@@ -70,11 +80,10 @@ class HiveContentScriptsDataSourceImpl implements HiveContentScriptsDataSource {
             return ContentScript.fromJson(json as Map<String, dynamic>);
           }
         }
-      } catch (e) {
+      } catch (_) {
         continue;
       }
     }
-
     return null;
   }
 
@@ -83,7 +92,6 @@ class HiveContentScriptsDataSourceImpl implements HiveContentScriptsDataSource {
     final key = _userKey(script.userId);
     final scripts = await getScripts(script.userId);
 
-    // Check if updating existing script
     final existingIndex = scripts.indexWhere((s) => s.id == script.id);
     if (existingIndex >= 0) {
       scripts[existingIndex] = script;
@@ -96,8 +104,8 @@ class HiveContentScriptsDataSourceImpl implements HiveContentScriptsDataSource {
   }
 
   @override
-  Future<void> deleteScript(String scriptId) async {
-    final script = await getScriptById(scriptId);
+  Future<void> deleteScript(String scriptId, {String? scopeId}) async {
+    final script = await getScriptById(scriptId, scopeId: scopeId);
     if (script == null) return;
 
     final key = _userKey(script.userId);
@@ -109,8 +117,8 @@ class HiveContentScriptsDataSourceImpl implements HiveContentScriptsDataSource {
   }
 
   @override
-  Future<void> markAsRecorded(String scriptId) async {
-    final script = await getScriptById(scriptId);
+  Future<void> markAsRecorded(String scriptId, {String? scopeId}) async {
+    final script = await getScriptById(scriptId, scopeId: scopeId);
     if (script == null) return;
 
     final updatedScript = script.copyWith(

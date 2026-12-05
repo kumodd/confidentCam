@@ -7,6 +7,9 @@ import '../config/app_config.dart';
 import '../config/remote_config_service.dart';
 import '../constants/app_constants.dart';
 import '../network/network_info.dart';
+import '../network/supabase_request_guard.dart';
+import '../storage/secure_supabase_storage.dart';
+import '../../presentation/bloc/auth/auth_event.dart';
 import '../../data/datasources/local/hive_auth_datasource.dart';
 import '../../data/datasources/local/hive_content_scripts_datasource.dart';
 import '../../data/datasources/local/hive_progress_datasource.dart';
@@ -50,6 +53,7 @@ import '../../services/voice_teleprompter_service.dart';
 import '../../services/recording_audio_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/in_app_update_service.dart';
+import '../../services/guest_migration_service.dart';
 
 final sl = GetIt.instance;
 
@@ -77,12 +81,19 @@ Future<void> initDependencies() async {
 }
 
 Future<void> _initExternal() async {
-  // Initialize Supabase
+  // Initialize Supabase with encrypted Keystore/Keychain session persistence
   await Supabase.initialize(
     url: AppConfig.supabaseUrl,
     anonKey: AppConfig.supabaseAnonKey,
+    authOptions: FlutterAuthClientOptions(
+      localStorage: SecureSupabaseLocalStorage(),
+    ),
   );
   sl.registerLazySingleton<SupabaseClient>(() => Supabase.instance.client);
+
+  // Centralized Supabase Request Guard (public anon isolation + single-flight refresh)
+  final requestGuard = SupabaseRequestGuard(client: Supabase.instance.client);
+  sl.registerSingleton<SupabaseRequestGuard>(requestGuard);
 
   // Initialize Hive
   await Hive.initFlutter();
@@ -132,6 +143,7 @@ Future<void> _initExternal() async {
   // Remote Config Service (loads cache immediately, then attempts quick fetch)
   final remoteConfigService = RemoteConfigService(
     client: sl<SupabaseClient>(),
+    guard: sl<SupabaseRequestGuard>(),
     cacheBox: remoteConfigBox,
   );
   sl.registerSingleton<RemoteConfigService>(remoteConfigService);
@@ -154,31 +166,33 @@ void _initDataSources() {
     () => SupabaseAuthDataSourceImpl(
       client: sl(),
       remoteConfig: sl(),
+      guard: sl(),
     ),
   );
   sl.registerLazySingleton<SupabaseUserDataSource>(
-    () => SupabaseUserDataSourceImpl(client: sl()),
+    () => SupabaseUserDataSourceImpl(client: sl(), guard: sl()),
   );
   sl.registerLazySingleton<SupabaseProgressDataSource>(
-    () => SupabaseProgressDataSourceImpl(client: sl()),
+    () => SupabaseProgressDataSourceImpl(client: sl(), guard: sl()),
   );
   sl.registerLazySingleton<SupabaseScriptDataSource>(
     () => SupabaseScriptDataSourceImpl(
       client: sl(),
       remoteConfig: sl(),
+      guard: sl(),
     ),
   );
   sl.registerLazySingleton<SupabaseOnboardingDataSource>(
-    () => SupabaseOnboardingDataSourceImpl(client: sl()),
+    () => SupabaseOnboardingDataSourceImpl(client: sl(), guard: sl()),
   );
   sl.registerLazySingleton<SupabaseLanguageDataSource>(
-    () => SupabaseLanguageDataSource(client: sl()),
+    () => SupabaseLanguageDataSource(client: sl(), guard: sl()),
   );
   sl.registerLazySingleton<SupabaseContentScriptsDataSource>(
-    () => SupabaseContentScriptsDataSource(client: sl()),
+    () => SupabaseContentScriptsDataSource(client: sl(), guard: sl()),
   );
   sl.registerLazySingleton<SupabaseGuideDatasource>(
-    () => SupabaseGuideDatasource(sl()),
+    () => SupabaseGuideDatasource(sl(), guard: sl()),
   );
 
   // Local Data Sources
@@ -248,6 +262,8 @@ void _initRepositories() {
       remoteDataSource: sl(),
       localDataSource: sl(),
       supabaseClient: sl(),
+      guard: sl(),
+      videoStorageService: sl(),
     ),
   );
 }
@@ -265,17 +281,39 @@ void _initServices() {
   sl.registerLazySingleton<RecordingAudioService>(
     () => RecordingAudioService(),
   );
-  sl.registerLazySingleton<OpenAiService>(() => OpenAiService(client: sl()));
+  sl.registerLazySingleton<OpenAiService>(
+    () => OpenAiService(client: sl(), guard: sl()),
+  );
   sl.registerLazySingleton<NotificationService>(() => NotificationService());
   sl.registerLazySingleton<InAppUpdateService>(() => InAppUpdateService());
+  sl.registerLazySingleton<GuestMigrationService>(
+    () => GuestMigrationService(
+      progressLocalDataSource: sl(),
+      contentScriptsLocalDataSource: sl(),
+      progressRepository: sl(),
+      contentCreatorRepository: sl(),
+      videoStorageService: sl(),
+    ),
+  );
 }
 
 void _initBlocs() {
   // Network BLoC (singleton - monitors connectivity app-wide)
   sl.registerLazySingleton<NetworkBloc>(() => NetworkBloc(networkInfo: sl()));
 
-  // Auth BLoC (singleton - shared app-wide for consistent auth state)
-  sl.registerLazySingleton<AuthBloc>(() => AuthBloc(authRepository: sl()));
+  // Auth BLoC (singleton - shared app-wide for consistent 5-state auth lifecycle)
+  sl.registerLazySingleton<AuthBloc>(() {
+    final bloc = AuthBloc(
+      authRepository: sl(),
+      authStateChanges: sl<SupabaseClient>().auth.onAuthStateChange,
+    );
+    sl<SupabaseRequestGuard>().onSessionExpired = (reason) {
+      if (!bloc.isClosed) {
+        bloc.add(AuthSessionExpiredDetected(reason: reason));
+      }
+    };
+    return bloc;
+  });
 
   // Onboarding BLoC
   sl.registerFactory<OnboardingBloc>(

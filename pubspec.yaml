@@ -1,7 +1,7 @@
 name: confident_cam
 description: "A 30-day AI-guided video challenge app to overcome camera anxiety."
 publish_to: 'none'
-version: 1.2.5+44
+version: 1.2.6+45
 
 environment:
   sdk: ^3.7.0-0
@@ -62,6 +62,7 @@ dependencies:
 
   hive: any
   speech_to_text: ^7.5.0
+  flutter_secure_storage: ^10.3.4
 dev_dependencies:
   flutter_test:
     sdk: flutter
